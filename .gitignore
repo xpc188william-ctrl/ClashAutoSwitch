@@ -1,0 +1,23 @@
+# Build outputs
+build/
+dist/
+publish/
+*.exe
+*.o
+*.log
+*.old
+
+# Local configuration (generated on first run; may contain local secrets)
+config.ini
+
+# Test / screenshot artifacts
+tests/hello.c
+tests/__pycache__/
+ui_shot*.png
+ui_shot*.bmp
+
+# OS / editor
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
