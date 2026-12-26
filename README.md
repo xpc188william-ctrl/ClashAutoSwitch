@@ -12,7 +12,61 @@
 ## 下载
 
 - 直接下载便携版（Windows 10/11 64 位）：[GitHub Releases](https://github.com/xpc188william-ctrl/ClashAutoSwitch/releases/latest) → 下载 `ClashAutoSwitch-win64.zip`，解压即用。
+- Android 手机版（Clash Auto Select）：[GitHub Releases](https://github.com/xpc188william-ctrl/ClashAutoSwitch/releases/latest) → 下载 `ClashAutoSelect-android.apk`，安装到手机即可（需要 Android 8.0 及以上，并配合 Clash Meta for Android 使用，详见下文「Android 手机版」）。
 - 源码仓库：[xpc188william-ctrl/ClashAutoSwitch](https://github.com/xpc188william-ctrl/ClashAutoSwitch)
+
+## Android 手机版（Clash Auto Select）
+
+同一套「延迟预筛 + 候选短名单」逻辑的安卓原生实现，源码在 `android/`，界面为原生 Android View（无 AndroidX 依赖），包名 `com.clashautoswitch.app`，应用名 **Clash Auto Select**，最低 Android 8.0（API 26），targetSdk 34。
+
+### 手机端前置条件
+
+1. 手机上安装并运行 **Clash Meta for Android（cmfa）**，导入订阅并打开连接。
+2. 在 Clash Meta 中开启外部控制接口：**设置 → 覆写（Override）→ 外部控制器（External Controller）填 `127.0.0.1:9090`**，然后停止再重新启动 Clash 使配置生效。
+   - 也可以直接改 Clash Meta 的配置，使 `external-controller: 127.0.0.1:9090`；`mixed-port` 默认 7890，程序会自动读取 `/configs` 里的实际端口。
+   - 本程序只连接手机本机的 `127.0.0.1` 控制接口，不对外网暴露。
+3. 手机策略组的 `MATCH` 规则需要指向一个 `Selector` 组（花云订阅默认 `MATCH → FlowerCloud·花云` 就是 Selector），程序会操作该组；全局模式下操作 `GLOBAL`。
+
+### 安装
+
+- 方式 A：把 `ClashAutoSelect-android.apk` 传到手机，点击安装（允许「安装未知来源应用」）。
+- 方式 B（已开启 USB 调试）：`adb install -r -g ClashAutoSelect-android.apk`，然后 `adb shell am start -n com.clashautoswitch.app/.MainActivity`。
+
+### 功能与默认值
+
+- 默认 **每 60 秒**一轮，**候选数 5**（延迟最短的前 5 个进入带宽测速，当前节点不在前 5 时自动加入比较），**单次测速 256 KB**（手机流量更省；可在界面改成 KB/MB），测速地址默认 `https://speed.cloudflare.com/__down?bytes={bytes}`。
+- 自动发现 Clash 控制接口（`127.0.0.1:9090` 优先，并探测 9097/9091/9092/9093/9099），读取 `/version`、`/configs`、`/rules`、`/proxies` 识别当前配置与策略组。
+- 每 2 秒检查一次配置、策略组和节点列表：切换机场/配置或 Clash 重启后自动重新识别并按新配置测速；测速中途配置变化会立即中止旧轮。
+- 延迟预检（`/group/{组}/delay`）后只测候选短名单，其余节点显示延迟并标记「候选外」，不消耗测速流量；所有候选失败时自动恢复测速前的选择，不会把 Clash 留在不可用节点上。
+- 前台服务运行（常驻通知含「立即测速 / 停止」按钮），持有部分 WakeLock；界面按钮：立即测速并切换 / 暂停（继续）自动测速 / 停止（开始）自动测速 / 保存设置。
+- 设置项：测速间隔（5–86400 秒）、候选数（1–512）、单次测速大小（64 KB–50 MB，KB/MB 单位按钮切换）、测速地址；键盘输入完成后按「完成」即可直接保存并收起键盘。
+- 日志标签为 `ClashAutoSelect`，可用 `adb logcat -s ClashAutoSelect` 查看每轮预筛、候选数、逐个测速与切换结果。
+
+### 省电与后台保活（华为/荣耀等机型建议设置）
+
+- 系统设置 → 应用 → 应用启动管理 → Clash Auto Select：关闭「自动管理」，允许自启动、关联启动、后台活动。
+- 电池优化中选择「不允许优化」/「无限制」；最近任务里给应用加锁，避免被一键清理。
+- 已通过 ADB 加入电池优化白名单（测试机执行过）：`adb shell dumpsys deviceidle whitelist +com.clashautoswitch.app`。
+
+### 构建 APK
+
+源码不依赖 Gradle，使用 Android SDK 命令行工具直接打包：
+
+```bash
+cd android
+bash build_apk.sh
+# 产物：../build/ClashAutoSelect.apk
+```
+
+- 脚本默认工具链位于 `../build/android-toolchain/`（`jdk/jdk-17.0.21.1+2`、`sdk/build-tools/35.0.0`、`sdk/platforms/android-35/android.jar`），这些工具链文件不提交到仓库。
+- 签名使用仓库内 `android/keystore.jks`（PKCS12，别名/密码均为 `clashautoswitch`，仅用于个人侧载，非应用商店签名）。
+
+### 已知限制
+
+- 依赖 Clash Meta for Android 的外部控制接口（`127.0.0.1:9090`），未开启时界面会提示未连接。
+- 带宽测速走 `127.0.0.1:<mixed-port>` HTTP 代理；若 Clash 的混合端口/HTTP 端口被关闭则无法测速。
+- 部分系统会限制后台网络或杀前台服务，请按上面的省电设置放行。
+- 测速时策略组会被依次临时切换，持续几秒到十几秒；流量消耗 ≈ 候选数 × 单次大小（默认 5 × 256 KB ≈ 1.25–1.5 MB/轮，约 75–90 MB/小时）。
 
 ## 一、快速开始
 
