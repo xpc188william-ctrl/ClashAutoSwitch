@@ -24,6 +24,7 @@
 #define ID_EDIT_SIZE     1012
 #define ID_COMBO_UNIT    1013
 #define ID_EDIT_URL      1014
+#define ID_EDIT_CANDIDATES 1015
 #define ID_LIST          1020
 #define ID_HINT_EMPTY    1021
 
@@ -57,7 +58,7 @@
 typedef struct {
     RECT status, settings, list, listView;
     RECT btnTest, btnPause, btnLog, btnSave;
-    RECT lblInterval, edInterval, lblSec, lblSize, edSize, cbUnit, lblUrl, edUrl, hint;
+    RECT lblInterval, edInterval, lblSec, lblCand, edCand, lblCandUnit, lblSize, edSize, cbUnit, lblUrl, edUrl, hint;
     int listHeaderH;
 } Layout;
 
@@ -65,6 +66,7 @@ static HINSTANCE g_inst = NULL;
 static HWND g_hwnd = NULL;
 static HWND g_list = NULL;
 static HWND g_edit_interval = NULL;
+static HWND g_edit_candidates = NULL;
 static HWND g_edit_size = NULL;
 static HWND g_combo_unit = NULL;
 static HWND g_edit_url = NULL;
@@ -207,6 +209,7 @@ static void create_fonts(void) {
 
 static void apply_control_fonts(void) {
     if (g_edit_interval) SendMessageW(g_edit_interval, WM_SETFONT, (WPARAM)g_f_body, TRUE);
+    if (g_edit_candidates) SendMessageW(g_edit_candidates, WM_SETFONT, (WPARAM)g_f_body, TRUE);
     if (g_edit_size) SendMessageW(g_edit_size, WM_SETFONT, (WPARAM)g_f_body, TRUE);
     if (g_combo_unit) SendMessageW(g_combo_unit, WM_SETFONT, (WPARAM)g_f_body, TRUE);
     if (g_edit_url) SendMessageW(g_edit_url, WM_SETFONT, (WPARAM)g_f_body, TRUE);
@@ -377,6 +380,7 @@ static void create_controls(HWND hwnd) {
     create_fonts();
 
     g_edit_interval = make_edit(hwnd, ID_EDIT_INTERVAL, 6, ES_NUMBER | ES_CENTER);
+    g_edit_candidates = make_edit(hwnd, ID_EDIT_CANDIDATES, 4, ES_NUMBER | ES_CENTER);
     g_edit_size = make_edit(hwnd, ID_EDIT_SIZE, 6, ES_NUMBER | ES_CENTER);
     g_combo_unit = CreateWindowExW(0, L"COMBOBOX", L"",
                                    WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
@@ -415,6 +419,8 @@ static void create_controls(HWND hwnd) {
     wchar_t buf[64];
     swprintf(buf, 64, L"%d", g_cfg.interval_sec);
     SetWindowTextW(g_edit_interval, buf);
+    swprintf(buf, 64, L"%d", g_cfg.candidate_count);
+    SetWindowTextW(g_edit_candidates, buf);
     int unit_mb = (g_cfg.test_size_kb >= 1024 && (g_cfg.test_size_kb % 1024 == 0)) ? 1 : 0;
     if (unit_mb) swprintf(buf, 64, L"%d", g_cfg.test_size_kb / 1024);
     else swprintf(buf, 64, L"%d", g_cfg.test_size_kb);
@@ -466,14 +472,21 @@ static void layout_ui(void) {
     g_lay.edInterval = mkrect(x, cy, x + S(56), cy + ch);
     x = g_lay.edInterval.right + S(6);
     g_lay.lblSec = mkrect(x, cy, x + text_w(dc, L"秒", g_f_small), cy + ch);
-    x = g_lay.lblSec.right + S(18);
+    x = g_lay.lblSec.right + S(14);
+
+    g_lay.lblCand = mkrect(x, cy, x + text_w(dc, L"候选数", g_f_small), cy + ch);
+    x = g_lay.lblCand.right + S(6);
+    g_lay.edCand = mkrect(x, cy, x + S(46), cy + ch);
+    x = g_lay.edCand.right + S(4);
+    g_lay.lblCandUnit = mkrect(x, cy, x + text_w(dc, L"个", g_f_small), cy + ch);
+    x = g_lay.lblCandUnit.right + S(14);
 
     g_lay.lblSize = mkrect(x, cy, x + text_w(dc, L"单次测速大小", g_f_small), cy + ch);
     x = g_lay.lblSize.right + S(8);
     g_lay.edSize = mkrect(x, cy, x + S(56), cy + ch);
     x = g_lay.edSize.right + S(6);
     g_lay.cbUnit = mkrect(x, cy, x + S(64), cy + ch);
-    x = g_lay.cbUnit.right + S(18);
+    x = g_lay.cbUnit.right + S(14);
 
     g_lay.lblUrl = mkrect(x, cy, x + text_w(dc, L"测速地址", g_f_small), cy + ch);
     x = g_lay.lblUrl.right + S(8);
@@ -486,6 +499,8 @@ static void layout_ui(void) {
 
     MoveWindow(g_edit_interval, g_lay.edInterval.left, g_lay.edInterval.top,
                g_lay.edInterval.right - g_lay.edInterval.left, g_lay.edInterval.bottom - g_lay.edInterval.top, TRUE);
+    MoveWindow(g_edit_candidates, g_lay.edCand.left, g_lay.edCand.top,
+               g_lay.edCand.right - g_lay.edCand.left, g_lay.edCand.bottom - g_lay.edCand.top, TRUE);
     MoveWindow(g_edit_size, g_lay.edSize.left, g_lay.edSize.top,
                g_lay.edSize.right - g_lay.edSize.left, g_lay.edSize.bottom - g_lay.edSize.top, TRUE);
     MoveWindow(g_combo_unit, g_lay.cbUnit.left, g_lay.cbUnit.top,
@@ -525,7 +540,7 @@ static void paint_header(HDC dc, int W) {
     RECT rt = mkrect(S(24), S(10), W - S(24), S(44));
     draw_text(dc, APP_NAME, rt, g_f_title, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     RECT rs = mkrect(S(24), S(44), W - S(24), S(66));
-    draw_text(dc, L"自动测量所有节点的下载带宽，并把 Clash 切换到最快节点", rs, g_f_small, C_TEXT2,
+    draw_text(dc, L"先按延迟筛选候选节点，再实测下载带宽并切换到最快节点", rs, g_f_small, C_TEXT2,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     wchar_t badge[64];
@@ -693,6 +708,8 @@ static void paint_settings_card(HDC dc) {
 
     draw_text(dc, L"测速间隔", g_lay.lblInterval, g_f_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     draw_text(dc, L"秒", g_lay.lblSec, g_f_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(dc, L"候选数", g_lay.lblCand, g_f_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(dc, L"个", g_lay.lblCandUnit, g_f_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     draw_text(dc, L"单次测速大小", g_lay.lblSize, g_f_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     draw_text(dc, L"测速地址", g_lay.lblUrl, g_f_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
@@ -702,8 +719,9 @@ static void paint_settings_card(HDC dc) {
     } else {
         wchar_t size_str[32], hint[360];
         format_size_kb(g_cfg.test_size_kb, size_str, 32);
-        swprintf(hint, 360, L"保存后立即生效：每 %d 秒测一轮，每个可用节点下载 %ls。间隔越短、文件越大，切换越及时但消耗流量越多。",
-                 g_cfg.interval_sec, size_str);
+        swprintf(hint, 360, L"每 %d 秒一轮 · 延迟前 %d 个节点测带宽%ls · 每个 %ls · 保存后生效",
+                 g_cfg.interval_sec, g_cfg.candidate_count,
+                 g_cfg.include_current ? L"（含当前节点）" : L"", size_str);
         draw_text(dc, hint, g_lay.hint, g_f_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 }
@@ -716,9 +734,13 @@ static void paint_list_card(HDC dc) {
     wchar_t size_str[32], info[200];
     format_size_kb(g_cfg.test_size_kb, size_str, 32);
     if (g_ui.node_count > 0) {
-        swprintf(info, 200, L"共 %d 个节点 · 每个可用节点下载 %ls", g_ui.node_count, size_str);
+        if (g_ui.tested_count > 0) {
+            swprintf(info, 200, L"共 %d 个节点 · 本轮测速 %d 个 · 每个 %ls", g_ui.node_count, g_ui.tested_count, size_str);
+        } else {
+            swprintf(info, 200, L"共 %d 个节点 · 延迟前 %d 个测带宽 · 每个 %ls", g_ui.node_count, g_cfg.candidate_count, size_str);
+        }
     } else {
-        swprintf(info, 200, L"每个可用节点下载 %ls", size_str);
+        swprintf(info, 200, L"延迟前 %d 个节点测带宽 · 每个 %ls", g_cfg.candidate_count, size_str);
     }
     draw_text(dc, info, mkrect(card.left + S(150), card.top + S(7), card.right - S(20), card.top + S(35)),
               g_f_small, C_TEXT2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -823,6 +845,7 @@ static void rebuild_list(void) {
         else if (r->status == NODE_TESTING) wcscpy(wstat, L"测速中…");
         else if (r->status == NODE_QUEUED) wcscpy(wstat, L"待测速");
         else if (r->status == NODE_PENDING) wcscpy(wstat, L"等待中");
+        else if (r->status == NODE_SKIPPED) utf8_to_wide(r->note[0] ? r->note : "候选外", wstat, 64);
         else if (r->status == NODE_FAILED) utf8_to_wide(r->note[0] ? r->note : "不可用", wstat, 64);
         else wcscpy(wstat, L"—");
 
@@ -867,13 +890,14 @@ static LRESULT handle_list_custom_draw(LPARAM lp) {
         int is_cur = (strcmp(r->name, g_ui.current_node) == 0);
         COLORREF bg = C_CARD, fg = C_TEXT;
         if (is_fast) bg = C_GREEN_BG;
-        else if (is_cur && r->status != NODE_FAILED) bg = RGB(239, 246, 255);
+        else if (is_cur && r->status != NODE_FAILED && r->status != NODE_SKIPPED) bg = RGB(239, 246, 255);
 
         int sub = cd->iSubItem;
         if (sub == 4) {
             if (is_fast) fg = C_GREEN_DARK;
             else if (r->status == NODE_OK) fg = is_cur ? C_ACCENT_DARK : C_GREEN_DARK;
             else if (r->status == NODE_TESTING) fg = C_ACCENT;
+            else if (r->status == NODE_SKIPPED) fg = C_TEXT3;
             else if (r->status == NODE_FAILED) fg = C_AMBER;
             else fg = C_TEXT2;
         } else if (sub == 3) {
@@ -1047,6 +1071,15 @@ static void save_settings_from_ui(void) {
         SendMessageW(g_edit_interval, EM_SETSEL, 0, -1);
         return;
     }
+    GetWindowTextW(g_edit_candidates, buf, 64);
+    int candidates = _wtoi(buf);
+    if (candidates < 1 || candidates > MAX_NODES) {
+        MessageBoxW(g_hwnd, L"测速候选数请输入 1 – 512 之间的整数。\n\n程序会先做延迟预检，只对延迟最短的前 N 个节点实际测带宽。",
+                    APP_NAME, MB_OK | MB_ICONWARNING);
+        SetFocus(g_edit_candidates);
+        SendMessageW(g_edit_candidates, EM_SETSEL, 0, -1);
+        return;
+    }
     GetWindowTextW(g_edit_size, buf, 64);
     int size_val = _wtoi(buf);
     int unit = (int)SendMessageW(g_combo_unit, CB_GETCURSEL, 0, 0);
@@ -1072,6 +1105,7 @@ static void save_settings_from_ui(void) {
     }
     Config nc = g_cfg;
     nc.interval_sec = interval;
+    nc.candidate_count = candidates;
     nc.test_size_kb = size_kb;
     str_copy(nc.test_url, sizeof(nc.test_url), url);
     config_clamp(&nc);
@@ -1082,7 +1116,8 @@ static void save_settings_from_ui(void) {
     g_cfg = nc;
     engine_update_config(&g_cfg);
     g_save_note_until = GetTickCount64() + 1800;
-    app_log("界面保存设置：间隔 %d 秒，单次 %d KB，测速地址 %s", g_cfg.interval_sec, g_cfg.test_size_kb, g_cfg.test_url);
+    app_log("界面保存设置：间隔 %d 秒，候选数 %d，单次 %d KB，测速地址 %s",
+            g_cfg.interval_sec, g_cfg.candidate_count, g_cfg.test_size_kb, g_cfg.test_url);
     InvalidateRect(g_hwnd, &g_lay.settings, FALSE);
 }
 
@@ -1271,7 +1306,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static int run_once_mode(void) {
     Config cfg;
     config_load(&cfg, g_config_path);
-    app_log("以 --once 单次模式运行：间隔 %d 秒，单次 %d KB，控制接口 %s", cfg.interval_sec, cfg.test_size_kb, cfg.controller);
+    app_log("以 --once 单次模式运行：间隔 %d 秒，候选数 %d，单次 %d KB，控制接口 %s",
+            cfg.interval_sec, cfg.candidate_count, cfg.test_size_kb, cfg.controller);
     if (engine_start(NULL, &cfg, g_config_path, 1) != 0) {
         app_log("--once 启动工作线程失败");
         return 3;

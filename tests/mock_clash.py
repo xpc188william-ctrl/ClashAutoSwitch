@@ -55,7 +55,7 @@ def active_profile():
 
 
 def maybe_schedule_switch():
-    if STATE["switched"] or MODE == "dead":
+    if STATE["switched"] or MODE not in ("between", "midround"):
         return
     p = active_profile()
     if MODE == "midround":
@@ -280,6 +280,8 @@ def main():
             n["alive"] = False
             n["delay"] = 0
         PROFILES["airport1"]["info"] = []
+    if MODE == "currentB":
+        STATE["selected"]["测试机场"] = "🇸🇬 节点B-8M"
     api = ReusableThreadingHTTPServer(("127.0.0.1", API_PORT), ApiHandler)
     proxy = ReusableThreadingTCPServer(("127.0.0.1", PROXY_PORT), ProxyHandler)
     threading.Thread(target=api.serve_forever, daemon=True).start()

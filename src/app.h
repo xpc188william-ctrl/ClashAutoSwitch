@@ -28,7 +28,7 @@
 
 #define APP_NAME L"Clash 自动测速切换"
 #define APP_NAME_ASCII "ClashAutoSwitch"
-#define APP_VERSION L"1.0.0"
+#define APP_VERSION L"1.1.0"
 
 #define WM_APP_STATE_UPDATE (WM_APP + 10)
 #define WM_APP_TRAY         (WM_APP + 11)
@@ -40,6 +40,8 @@
 typedef struct {
     int interval_sec;               /* 测速间隔（秒），默认 60 */
     int test_size_kb;               /* 单次测速大小（KB），默认 1024 */
+    int candidate_count;            /* 延迟预筛后进入带宽测速的候选数，默认 5，范围 1..MAX_NODES */
+    int include_current;            /* 是否始终把当前节点加入候选，默认 1 */
     char test_url[MAX_URL_LEN];     /* 支持 {bytes} 占位符 */
     int timeout_sec;                /* 单节点测速超时（秒），默认 12 */
     int latency_timeout_ms;         /* 延迟预检超时（毫秒），默认 2500 */
@@ -56,6 +58,7 @@ typedef enum {
     NODE_TESTING = 2,
     NODE_OK = 3,
     NODE_FAILED = 4,
+    NODE_SKIPPED = 5,               /* 延迟可用但未进入候选短名单，本轮不测带宽 */
     NODE_FASTEST = 6
 } NodeStatus;
 

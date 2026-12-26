@@ -12,6 +12,8 @@ void config_defaults(Config *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     cfg->interval_sec = 60;
     cfg->test_size_kb = 1024;
+    cfg->candidate_count = 5;
+    cfg->include_current = 1;
     str_copy(cfg->test_url, sizeof(cfg->test_url), DEFAULT_TEST_URL);
     cfg->timeout_sec = 12;
     cfg->latency_timeout_ms = 2500;
@@ -27,6 +29,9 @@ void config_clamp(Config *cfg) {
     if (cfg->interval_sec > 86400) cfg->interval_sec = 86400;
     if (cfg->test_size_kb < 64) cfg->test_size_kb = 64;
     if (cfg->test_size_kb > 51200) cfg->test_size_kb = 51200;
+    if (cfg->candidate_count < 1) cfg->candidate_count = 1;
+    if (cfg->candidate_count > MAX_NODES) cfg->candidate_count = MAX_NODES;
+    cfg->include_current = cfg->include_current ? 1 : 0;
     if (cfg->timeout_sec < 5) cfg->timeout_sec = 5;
     if (cfg->timeout_sec > 60) cfg->timeout_sec = 60;
     if (cfg->latency_timeout_ms < 500) cfg->latency_timeout_ms = 500;
@@ -110,6 +115,8 @@ void config_load(Config *cfg, const wchar_t *path) {
 
         if (strcmp(key, "interval_seconds") == 0) cfg->interval_sec = atoi(val);
         else if (strcmp(key, "test_size_kb") == 0) cfg->test_size_kb = atoi(val);
+        else if (strcmp(key, "candidate_count") == 0) cfg->candidate_count = atoi(val);
+        else if (strcmp(key, "include_current") == 0) cfg->include_current = atoi(val) != 0;
         else if (strcmp(key, "test_url") == 0) str_copy(cfg->test_url, sizeof(cfg->test_url), val);
         else if (strcmp(key, "timeout_seconds") == 0) cfg->timeout_sec = atoi(val);
         else if (strcmp(key, "latency_timeout_ms") == 0) cfg->latency_timeout_ms = atoi(val);
@@ -128,12 +135,16 @@ int config_save(const Config *cfg, const wchar_t *path) {
     if (!f) return -1;
     fprintf(f, "# ClashAutoSwitch 配置文件（UTF-8）\r\n");
     fprintf(f, "# interval_seconds：测速间隔（秒），范围 5-86400，默认 60\r\n");
-    fprintf(f, "# test_size_kb：每个节点每轮下载的数据量（KB），范围 64-51200，默认 1024\r\n");
+    fprintf(f, "# test_size_kb：每个候选节点每轮下载的数据量（KB），范围 64-51200，默认 1024\r\n");
+    fprintf(f, "# candidate_count：延迟预检后只测延迟最短的前 N 个节点，默认 5，范围 1-512\r\n");
+    fprintf(f, "# include_current：当前节点若不在前 N 个里也自动加入测速，避免误切，1=是 0=否\r\n");
     fprintf(f, "# test_url：测速地址，{bytes} 会替换为 test_size_kb*1024；也可以改成固定文件地址\r\n");
     fprintf(f, "# controller：auto 自动识别；也可手动填写 127.0.0.1:9090 或 \\\\.\\pipe\\verge-mihomo\r\n");
     fprintf(f, "[settings]\r\n");
     fprintf(f, "interval_seconds=%d\r\n", cfg->interval_sec);
     fprintf(f, "test_size_kb=%d\r\n", cfg->test_size_kb);
+    fprintf(f, "candidate_count=%d\r\n", cfg->candidate_count);
+    fprintf(f, "include_current=%d\r\n", cfg->include_current ? 1 : 0);
     fprintf(f, "test_url=%s\r\n", cfg->test_url);
     fprintf(f, "timeout_seconds=%d\r\n", cfg->timeout_sec);
     fprintf(f, "latency_timeout_ms=%d\r\n", cfg->latency_timeout_ms);

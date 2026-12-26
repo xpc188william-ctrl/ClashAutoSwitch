@@ -309,7 +309,8 @@ static int node_sort_rank(int status) {
         case NODE_TESTING: return 2;
         case NODE_QUEUED: return 3;
         case NODE_PENDING: return 4;
-        default: return 5;
+        case NODE_SKIPPED: return 5;
+        default: return 6;
     }
 }
 
@@ -339,6 +340,10 @@ static int run_round(WorkerCtx *w) {
 
     int local_status[MAX_NODES];
     int alive_total = 0;
+    int shortlist_total = 0;
+    int skipped_total = 0;
+    int current_added = 0;
+    int prefilter_ok = 0;
     int completed = 0;
     int seq = 0;
 
@@ -394,6 +399,7 @@ static int run_round(WorkerCtx *w) {
 
     EnterCriticalSection(&g_cs);
     if (dr == 0 && delay_map) {
+        prefilter_ok = 1;
         for (int i = 0; i < node_count; i++) {
             int d = json_int(json_obj_get(delay_map, plan.nodes[i]), 0);
             NodeResult *r = &g_state.nodes[i];
@@ -410,6 +416,53 @@ static int run_round(WorkerCtx *w) {
                 local_status[i] = NODE_FAILED;
             }
         }
+
+        /* 按延迟从低到高选出前 candidate_count 个候选 */
+        int chosen[MAX_NODES];
+        memset(chosen, 0, sizeof(chosen));
+        int want = cfg.candidate_count;
+        if (want < 1) want = 1;
+        if (want > alive_total) want = alive_total;
+        int picked = 0;
+        for (int k = 0; k < want; k++) {
+            int best_i = -1;
+            int best_lat = 1000000000;
+            for (int i = 0; i < node_count; i++) {
+                if (local_status[i] != NODE_QUEUED || chosen[i]) continue;
+                int lat = g_state.nodes[i].latency_ms;
+                if (lat < best_lat) {
+                    best_lat = lat;
+                    best_i = i;
+                }
+            }
+            if (best_i < 0) break;
+            chosen[best_i] = 1;
+            picked++;
+        }
+
+        /* 当前节点若不在前 N 个里也纳入测速，避免把本来更快的当前节点漏掉 */
+        if (cfg.include_current && prev_sel[0]) {
+            for (int i = 0; i < node_count; i++) {
+                if (local_status[i] == NODE_QUEUED && strcmp(plan.nodes[i], prev_sel) == 0) {
+                    if (!chosen[i]) {
+                        chosen[i] = 1;
+                        picked++;
+                        current_added = 1;
+                    }
+                    break;
+                }
+            }
+        }
+
+        for (int i = 0; i < node_count; i++) {
+            if (local_status[i] == NODE_QUEUED && !chosen[i]) {
+                local_status[i] = NODE_SKIPPED;
+                g_state.nodes[i].status = NODE_SKIPPED;
+                str_copy(g_state.nodes[i].note, sizeof(g_state.nodes[i].note), "候选外");
+                skipped_total++;
+            }
+        }
+        shortlist_total = picked;
     } else if (dr == 1) {
         for (int i = 0; i < node_count; i++) {
             NodeResult *r = &g_state.nodes[i];
@@ -419,7 +472,6 @@ static int run_round(WorkerCtx *w) {
             local_status[i] = NODE_FAILED;
         }
     } else {
-        if (dr == -1) app_log("延迟预检不可用（%s），改为逐个直接测速", err);
         for (int i = 0; i < node_count; i++) {
             NodeResult *r = &g_state.nodes[i];
             r->latency_ms = -1;
@@ -428,16 +480,29 @@ static int run_round(WorkerCtx *w) {
             local_status[i] = NODE_QUEUED;
             alive_total++;
         }
+        shortlist_total = alive_total;
     }
     json_free(delay_map);
-    g_state.tested_count = alive_total;
+    g_state.tested_count = shortlist_total;
     g_state.done_count = 0;
     g_state.ui_version++;
     LeaveCriticalSection(&g_cs);
     notify_ui();
 
+    if (prefilter_ok) {
+        if (shortlist_total > 0) {
+            app_log("延迟预筛：%d 个可用节点，候选数 %d，进入带宽测速 %d 个%s，候选外不测 %d 个",
+                    alive_total, cfg.candidate_count, shortlist_total,
+                    current_added ? "（含当前节点）" : "", skipped_total);
+        } else {
+            app_log("延迟预筛：%d 个节点全部不可用", node_count);
+        }
+    } else if (dr != 1) {
+        app_log("本轮未使用候选短名单：延迟预检不可用，直接测速全部 %d 个节点", node_count);
+    }
+
     int aborted = 0, config_changed = 0, api_lost = 0, no_alive = 0;
-    if (alive_total == 0) {
+    if (shortlist_total == 0) {
         no_alive = 1;
     }
 
@@ -461,7 +526,7 @@ static int run_round(WorkerCtx *w) {
             idx++;
             EnterCriticalSection(&g_cs);
             g_state.phase = PHASE_SPEEDTEST;
-            snprintf(g_state.phase_text, sizeof(g_state.phase_text), "正在测速 %d/%d：%s", idx, alive_total, plan.nodes[i]);
+            snprintf(g_state.phase_text, sizeof(g_state.phase_text), "正在测速 %d/%d：%s", idx, shortlist_total, plan.nodes[i]);
             g_state.nodes[i].status = NODE_TESTING;
             str_copy(g_state.nodes[i].note, sizeof(g_state.nodes[i].note), "测速中…");
             g_state.ui_version++;
@@ -745,10 +810,10 @@ static int run_round(WorkerCtx *w) {
     LeaveCriticalSection(&g_cs);
     notify_ui();
 
-    app_log("第 %d 轮结束：耗时 %.1f 秒，可测 %d/%d 个，测速完成 %d 个，结果：%s（%.2f Mbps），下一轮间隔 %d 秒",
-            seq, (double)(round_end - round_start) / 1000.0, alive_total, node_count, completed,
-            selected_ok ? selected_name : (final_error[0] ? final_error : "无"), selected_ok ? best_speed : 0.0,
-            cfg.interval_sec);
+    app_log("第 %d 轮结束：耗时 %.1f 秒，延迟可用 %d/%d 个，带宽测速 %d 个（候选外 %d 个），测速完成 %d 个，结果：%s（%.2f Mbps），下一轮间隔 %d 秒",
+            seq, (double)(round_end - round_start) / 1000.0, alive_total, node_count, shortlist_total,
+            skipped_total, completed, selected_ok ? selected_name : (final_error[0] ? final_error : "无"),
+            selected_ok ? best_speed : 0.0, cfg.interval_sec);
     return 1;
 }
 
@@ -771,7 +836,9 @@ static void apply_config_update(WorkerCtx *w) {
                         newcfg.latency_timeout_ms != w->cfg.latency_timeout_ms);
     int interval_changed = (newcfg.interval_sec != w->cfg.interval_sec);
     w->cfg = newcfg;
-    app_log("设置已更新：间隔 %d 秒，单次 %d KB，测速地址 %s", w->cfg.interval_sec, w->cfg.test_size_kb, w->cfg.test_url);
+    app_log("设置已更新：间隔 %d 秒，单次 %d KB，候选数 %d，包含当前节点 %s，测速地址 %s",
+            w->cfg.interval_sec, w->cfg.test_size_kb, w->cfg.candidate_count,
+            w->cfg.include_current ? "是" : "否", w->cfg.test_url);
 
     if (conn_changed) {
         app_log("控制接口设置已更改，重新发现 Clash 控制接口");
