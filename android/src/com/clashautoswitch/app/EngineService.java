@@ -305,11 +305,22 @@ public class EngineService extends Service {
         }
     }
 
-    /** 智能模式下只有「息屏且正在充电」时才逐个切换节点做带宽测速，其余时间只测延迟，不影响正常使用。 */
-    private boolean shouldDoBandwidthTest(Prefs.Config cfg) {
+    /** 智能模式：亮屏或未充电时只对延迟前 2 个候选做「快速带宽测速」；息屏且充电时测完整候选数。仅延迟模式始终不测带宽。 */
+    private static boolean isFullBandwidthRound(Prefs.Config cfg, boolean screenOn, boolean charging) {
         if (cfg.testMode == Prefs.MODE_BANDWIDTH) return true;
         if (cfg.testMode == Prefs.MODE_LATENCY) return false;
-        return !isScreenOn() && isCharging();
+        return !screenOn && charging;
+    }
+
+    private static int effectiveCandidateLimit(Prefs.Config cfg, boolean fullBandwidth) {
+        int n = Math.max(1, cfg.candidateCount);
+        return fullBandwidth ? n : Math.min(n, 2);
+    }
+
+    private static String roundModeDesc(Prefs.Config cfg, boolean screenOn, boolean charging) {
+        if (cfg.testMode == Prefs.MODE_LATENCY) return "仅延迟";
+        if (cfg.testMode == Prefs.MODE_BANDWIDTH) return "带宽";
+        return isFullBandwidthRound(cfg, screenOn, charging) ? "智能·息屏充电→完整带宽" : "智能·快速带宽";
     }
 
     private static String modeLabel(int mode) {
@@ -319,8 +330,8 @@ public class EngineService extends Service {
     }
 
     private static String roundModeNote(Prefs.Config cfg, boolean latencyOnly) {
-        if (!latencyOnly) return "带宽模式";
-        return cfg.testMode == Prefs.MODE_LATENCY ? "仅延迟模式" : "智能模式·仅延迟";
+        if (!latencyOnly) return "带宽";
+        return "仅延迟模式";
     }
 
     private static String shortFailNote(String err) {
@@ -777,8 +788,7 @@ public class EngineService extends Service {
                                              int seq, long roundStart, String prevSel, int nodeCount,
                                              int[] localStatus, String[] notes, double[] speeds, long[] bytes,
                                              int aliveTotal, ClashClient.DelayResult dr, boolean prefilterOk) {
-        String reason = cfg.testMode == Prefs.MODE_LATENCY ? "仅延迟模式"
-                : (isScreenOn() ? "智能模式（亮屏）" : "智能模式（未充电）");
+        String reason = "仅延迟模式";
         if (!prefilterOk || dr.map == null) {
             for (int i = 0; i < nodeCount; i++) {
                 localStatus[i] = AppState.NODE_FAILED;
@@ -954,11 +964,15 @@ public class EngineService extends Service {
             AppState.I.uiVersion++;
         }
         updateNotification(true);
+        boolean screenOn = isScreenOn();
+        boolean charging = isCharging();
+        boolean latencyOnly = cfg.testMode == Prefs.MODE_LATENCY;
+        boolean fullBandwidth = isFullBandwidthRound(cfg, screenOn, charging);
+        int candidateLimit = latencyOnly ? cfg.candidateCount : effectiveCandidateLimit(cfg, fullBandwidth);
         Log.i(TAG, "开始第 " + seq + " 轮测速：策略组「" + plan.group + "」，节点 " + nodeCount
-                + " 个，方式 " + modeLabel(cfg.testMode)
-                + (cfg.testMode == Prefs.MODE_SMART
-                    ? (isScreenOn() ? "（亮屏→仅延迟）" : (isCharging() ? "（息屏充电→带宽）" : "（息屏未充电→仅延迟）")) : "")
-                + "，候选数 " + cfg.candidateCount + "，单次 " + cfg.testSizeKb + " KB");
+                + " 个，方式 " + roundModeDesc(cfg, screenOn, charging)
+                + (latencyOnly ? "" : "（本轮候选上限 " + candidateLimit + " 个）")
+                + "，单次 " + cfg.testSizeKb + " KB");
 
         ClashClient.DelayResult dr;
         try {
@@ -1001,7 +1015,7 @@ public class EngineService extends Service {
                     notes[i] = "不可用";
                 }
             }
-            int want = Math.max(1, Math.min(cfg.candidateCount, aliveTotal));
+            int want = Math.max(1, Math.min(candidateLimit, aliveTotal));
             for (int k = 0; k < want; k++) {
                 int best = -1;
                 int bestLat = Integer.MAX_VALUE;
@@ -1051,8 +1065,6 @@ public class EngineService extends Service {
             Log.w(TAG, "延迟预检不可用，跳过候选短名单，改为直接测速全部节点");
         }
 
-        boolean latencyOnly = !shouldDoBandwidthTest(cfg);
-
         synchronized (AppState.I.lock) {
             for (int i = 0; i < nodeCount && i < AppState.I.nodes.size(); i++) {
                 AppState.NodeResult r = AppState.I.nodes.get(i);
@@ -1076,7 +1088,7 @@ public class EngineService extends Service {
 
         if (prefilterOk) {
             if (shortlistTotal > 0) {
-                Log.i(TAG, "延迟预筛：" + aliveTotal + " 个可用节点，候选数 " + cfg.candidateCount
+                Log.i(TAG, "延迟预筛：" + aliveTotal + " 个可用节点，候选上限 " + candidateLimit
                         + "，进入带宽测速 " + shortlistTotal + " 个" + (currentAdded ? "（含当前节点）" : "")
                         + "，候选外不测 " + skippedTotal + " 个");
             } else {
@@ -1096,6 +1108,10 @@ public class EngineService extends Service {
         boolean configChanged = false;
         boolean apiLost = false;
         boolean screenAbort = false;
+        boolean timeAbort = false;
+        // 智能快速带宽测速：最多持续 9 秒，避免网络差时长时间占用主策略组
+        long quickDeadline = (cfg.testMode == Prefs.MODE_SMART && !fullBandwidth)
+                ? System.currentTimeMillis() + 9000 : Long.MAX_VALUE;
         int idx = 0;
         for (int i = 0; i < nodeCount; i++) {
             if (localStatus[i] != AppState.NODE_QUEUED) continue;
@@ -1103,8 +1119,12 @@ public class EngineService extends Service {
                 aborted = true;
                 break;
             }
-            if (cfg.testMode == Prefs.MODE_SMART && (isScreenOn() || !isCharging())) {
-                // 智能模式下屏幕亮起或停止充电：停止继续切换节点，避免影响正在使用手机
+            if (System.currentTimeMillis() > quickDeadline) {
+                timeAbort = true;
+                break;
+            }
+            if (cfg.testMode == Prefs.MODE_SMART && fullBandwidth && (isScreenOn() || !isCharging())) {
+                // 智能模式的完整带宽测速（息屏充电）中途屏幕亮起或停止充电：停止继续切换节点，避免影响正在使用手机
                 screenAbort = true;
                 break;
             }
@@ -1180,6 +1200,7 @@ public class EngineService extends Service {
                 SpeedTester.Result sr = null;
                 IOException lastErr = null;
                 for (int attempt = 0; attempt < 2 && sr == null; attempt++) {
+                    long attemptStart = System.currentTimeMillis();
                     try {
                         if (attempt > 0) {
                             // 切换节点后的首个连接偶尔会被重置：重新选一次节点并稍等后重试
@@ -1189,9 +1210,13 @@ public class EngineService extends Service {
                         sr = SpeedTester.download(plan.proxyPort, cfg.testUrl, cfg.testSizeKb, cfg.timeoutSec);
                     } catch (IOException e) {
                         lastErr = e;
-                        if (attempt == 0) {
+                        long dur = System.currentTimeMillis() - attemptStart;
+                        // 只有「刚切换后瞬间被重置」这类快速失败才值得重试；已经等了很久的失败直接跳过，避免拖长干扰时间
+                        if (attempt == 0 && dur < 1500) {
                             Log.w(TAG, "测速首次失败，重试 " + plan.nodes.get(i) + "：" + e.getMessage());
-                            sleepQuiet(250);
+                            sleepQuiet(200);
+                        } else {
+                            break;
                         }
                     }
                 }
@@ -1235,7 +1260,7 @@ public class EngineService extends Service {
             }
             updateNotification(false);
         }
-        if (screenAbort) {
+        if (screenAbort || timeAbort) {
             for (int i = 0; i < nodeCount; i++) {
                 if (localStatus[i] == AppState.NODE_QUEUED) {
                     localStatus[i] = AppState.NODE_SKIPPED;
@@ -1250,7 +1275,8 @@ public class EngineService extends Service {
                     }
                 }
             }
-            Log.i(TAG, "屏幕亮起或停止充电，提前结束带宽测速，避免影响手机正常使用");
+            Log.i(TAG, timeAbort ? "快速测速超过 9 秒，提前结束本轮，避免长时间影响使用"
+                    : "屏幕亮起或停止充电，提前结束带宽测速，避免影响手机正常使用");
             updateNotification(false);
         }
         if (stop) aborted = true;

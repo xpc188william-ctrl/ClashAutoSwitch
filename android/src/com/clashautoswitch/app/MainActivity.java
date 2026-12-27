@@ -264,7 +264,7 @@ public class MainActivity extends Activity {
         titleCol.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         TextView title = makeText("Clash Auto Select", 23, C_TEXT, true);
         titleCol.addView(title);
-        TextView subtitle = makeText("亮屏或未充电只测延迟不切节点，息屏充电才测带宽", 12, C_TEXT2, false);
+        TextView subtitle = makeText("亮屏快速实测前 2 个候选带宽，息屏充电完整测带宽", 12, C_TEXT2, false);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         slp.topMargin = dp(4);
@@ -473,7 +473,7 @@ public class MainActivity extends Activity {
         btnMode.setLayoutParams(bml);
         btnMode.setPadding(dp(6), dp(8), dp(6), dp(8));
         rowMode.addView(btnMode);
-        TextView tMode = makeText("智能：亮屏或未充电只测延迟，息屏充电才测带宽", 11, C_TEXT3, false);
+        TextView tMode = makeText("智能：平时快速测前 2 个候选带宽，息屏充电测全部", 11, C_TEXT3, false);
         tMode.setGravity(Gravity.END);
         tMode.setSingleLine(true);
         tMode.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -658,8 +658,8 @@ public class MainActivity extends Activity {
             tvHint.setText(String.format(Locale.ROOT, "每 %d 秒一轮 · 带宽模式：逐个切换节点测延迟前 %d 个%s，测速时其他应用可能短暂断网",
                     uiCfg.intervalSec, uiCfg.candidateCount, uiCfg.includeCurrent ? "（含当前）" : ""));
         } else {
-            tvHint.setText(String.format(Locale.ROOT, "每 %d 秒一轮 · 智能模式：亮屏或未充电只测延迟（不切换节点测带宽），息屏且充电时才测带宽前 %d 个%s · 每个 %s · 保存后生效",
-                    uiCfg.intervalSec, uiCfg.candidateCount, uiCfg.includeCurrent ? "（含当前）" : "", sizeStr));
+            tvHint.setText(String.format(Locale.ROOT, "每 %d 秒一轮 · 智能模式：平时只对延迟前 2 个候选实测带宽%s（约 2–3 秒），息屏且充电时测前 %d 个 · 每个 %s · 保存后生效",
+                    uiCfg.intervalSec, uiCfg.includeCurrent ? "（含当前）" : "", uiCfg.candidateCount, sizeStr));
         }
     }
 
