@@ -7,9 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
-import android.os.BatteryManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -288,52 +286,6 @@ public class EngineService extends Service {
         return String.format(Locale.ROOT, "%.2f Mbps", mbps);
     }
 
-    private boolean isScreenOn() {
-        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-        return pm != null && pm.isInteractive();
-    }
-
-    private boolean isCharging() {
-        try {
-            Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-            if (b == null) return false;
-            int status = b.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-            return status == BatteryManager.BATTERY_STATUS_CHARGING
-                    || status == BatteryManager.BATTERY_STATUS_FULL;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    /** 智能模式：亮屏或未充电时只对延迟前 2 个候选做「快速带宽测速」；息屏且充电时测完整候选数。仅延迟模式始终不测带宽。 */
-    private static boolean isFullBandwidthRound(Prefs.Config cfg, boolean screenOn, boolean charging) {
-        if (cfg.testMode == Prefs.MODE_BANDWIDTH) return true;
-        if (cfg.testMode == Prefs.MODE_LATENCY) return false;
-        return !screenOn && charging;
-    }
-
-    private static int effectiveCandidateLimit(Prefs.Config cfg, boolean fullBandwidth) {
-        int n = Math.max(1, cfg.candidateCount);
-        return fullBandwidth ? n : Math.min(n, 2);
-    }
-
-    private static String roundModeDesc(Prefs.Config cfg, boolean screenOn, boolean charging) {
-        if (cfg.testMode == Prefs.MODE_LATENCY) return "仅延迟";
-        if (cfg.testMode == Prefs.MODE_BANDWIDTH) return "带宽";
-        return isFullBandwidthRound(cfg, screenOn, charging) ? "智能·息屏充电→完整带宽" : "智能·快速带宽";
-    }
-
-    private static String modeLabel(int mode) {
-        if (mode == Prefs.MODE_LATENCY) return "仅延迟";
-        if (mode == Prefs.MODE_BANDWIDTH) return "带宽";
-        return "智能";
-    }
-
-    private static String roundModeNote(Prefs.Config cfg, boolean latencyOnly) {
-        if (!latencyOnly) return "带宽";
-        return "仅延迟模式";
-    }
-
     private static String shortFailNote(String err) {
         if (err == null) return "测速失败";
         String e = err.toLowerCase(Locale.ROOT);
@@ -456,7 +408,7 @@ public class EngineService extends Service {
                             }
                         }
                         Log.i(TAG, "设置已更新：间隔 " + cfg.intervalSec + " 秒，候选数 " + cfg.candidateCount
-                                + "，单次 " + cfg.testSizeKb + " KB，方式 " + modeLabel(cfg.testMode));
+                                + "，单次 " + cfg.testSizeKb + " KB");
                     }
                 }
                 long now = System.currentTimeMillis();
@@ -670,6 +622,7 @@ public class EngineService extends Service {
         Log.i(TAG, "工作线程已退出");
     }
 
+
     private int rank(int status) {
         switch (status) {
             case AppState.NODE_FASTEST: return 0;
@@ -682,256 +635,71 @@ public class EngineService extends Service {
         }
     }
 
-    private void finalizeRound(int seq, long roundStart, int nodeCount, int[] localStatus, String[] notes,
-                               double[] speeds, long[] bytes, int aliveTotal, int shortlistTotal, int skippedTotal,
-                               int completed, boolean selectedOk, boolean switched, String selectedName,
-                               double bestSpeed, int bestLatencyMs, String finalError, String prevSel,
-                               Prefs.Config cfg, boolean latencyOnly) {
-        long roundEnd = System.currentTimeMillis();
-        boolean pausedNow = paused;
-        synchronized (AppState.I.lock) {
-            for (int i = 0; i < nodeCount && i < AppState.I.nodes.size(); i++) {
-                AppState.NodeResult r = AppState.I.nodes.get(i);
-                r.status = localStatus[i];
-                r.note = notes[i];
-                r.speedMbps = speeds != null ? speeds[i] : 0;
-                r.bytes = bytes != null ? bytes[i] : 0;
-            }
-            if (selectedOk) {
-                for (AppState.NodeResult r : AppState.I.nodes) {
-                    if (r.status == AppState.NODE_FASTEST) r.status = AppState.NODE_OK;
-                }
-                for (AppState.NodeResult r : AppState.I.nodes) {
-                    if (r.name.equals(selectedName)) {
-                        r.status = AppState.NODE_FASTEST;
-                        r.note = "已切换";
-                        break;
-                    }
-                }
-                AppState.I.fastest = selectedName;
-                AppState.I.fastestSpeed = bestSpeed;
-                AppState.I.current = selectedName;
-                AppState.I.currentSpeed = bestSpeed;
-                AppState.I.currentLatencyMs = bestLatencyMs;
-            } else {
-                AppState.I.current = prevSel == null ? "" : prevSel;
-                AppState.I.currentSpeed = 0;
-                AppState.I.currentLatencyMs = 0;
-                if (AppState.I.fastest == null || AppState.I.fastest.isEmpty()) AppState.I.fastestSpeed = 0;
-            }
-            Collections.sort(AppState.I.nodes, new Comparator<AppState.NodeResult>() {
-                @Override
-                public int compare(AppState.NodeResult a, AppState.NodeResult b) {
-                    int ra = rank(a.status);
-                    int rb = rank(b.status);
-                    if (ra != rb) return ra - rb;
-                    if (a.speedMbps != b.speedMbps) return Double.compare(b.speedMbps, a.speedMbps);
-                    int la = a.latencyMs > 0 ? a.latencyMs : 1000000;
-                    int lb = b.latencyMs > 0 ? b.latencyMs : 1000000;
-                    return Integer.compare(la, lb);
-                }
-            });
-            AppState.I.roundActive = false;
-            AppState.I.lastRoundEnd = roundEnd;
-            AppState.I.doneCount = shortlistTotal;
-            AppState.I.error = finalError == null ? "" : finalError;
-            if (pausedNow) {
-                AppState.I.nextRoundAt = 0;
-                AppState.I.phaseText = "已暂停自动测速";
-            } else {
-                long nextTick = roundStart + (long) cfg.intervalSec * 1000L;
-                if (nextTick <= roundEnd + 1000L) nextTick = roundEnd + 1200L;
-                AppState.I.nextRoundAt = nextTick;
-                if (selectedOk) {
-                    if (latencyOnly) {
-                        if (switched) {
-                            AppState.I.phaseText = String.format(Locale.ROOT, "第 %d 轮完成：已按延迟切换到「%s」（%d ms）",
-                                    seq, selectedName, bestLatencyMs);
-                        } else {
-                            AppState.I.phaseText = String.format(Locale.ROOT, "第 %d 轮完成：「%s」延迟最低（%d ms），保持不变",
-                                    seq, selectedName, bestLatencyMs);
-                        }
-                    } else if (switched) {
-                        AppState.I.phaseText = String.format(Locale.ROOT, "第 %d 轮完成：已切换到「%s」（%s）",
-                                seq, selectedName, fmtSpeed(bestSpeed));
-                    } else {
-                        AppState.I.phaseText = String.format(Locale.ROOT, "第 %d 轮完成：「%s」仍是最快（%s）",
-                                seq, selectedName, fmtSpeed(bestSpeed));
-                    }
-                } else {
-                    AppState.I.phaseText = (finalError == null || finalError.isEmpty()) ? "本轮未选出可用节点" : finalError;
-                }
-            }
-            AppState.I.uiVersion++;
-        }
-        updateNotification(true);
-        if (latencyOnly) {
-            Log.i(TAG, String.format(Locale.ROOT,
-                    "第 %d 轮结束（%s）：耗时 %.1f 秒，延迟可用 %d/%d 个，不下载测速文件，结果：%s（%d ms），下一轮间隔 %d 秒",
-                    seq, roundModeNote(cfg, true), (roundEnd - roundStart) / 1000.0, aliveTotal, nodeCount,
-                    selectedOk ? selectedName : (finalError != null && !finalError.isEmpty() ? finalError : "无"),
-                    selectedOk ? bestLatencyMs : 0, cfg.intervalSec));
-        } else {
-            Log.i(TAG, String.format(Locale.ROOT,
-                    "第 %d 轮结束：耗时 %.1f 秒，延迟可用 %d/%d 个，带宽测速 %d 个（候选外 %d 个），测速完成 %d 个，结果：%s（%.2f Mbps），下一轮间隔 %d 秒",
-                    seq, (roundEnd - roundStart) / 1000.0, aliveTotal, nodeCount, shortlistTotal, skippedTotal,
-                    completed, selectedOk ? selectedName : (finalError != null && !finalError.isEmpty() ? finalError : "无"),
-                    selectedOk ? bestSpeed : 0.0, cfg.intervalSec));
+    private void restoreSelectionQuiet(ClashClient client, String group, String prevSel) {
+        if (prevSel == null || prevSel.isEmpty()) return;
+        try {
+            client.selectNode(group, prevSel);
+        } catch (IOException ignored) {
         }
     }
 
     /**
-     * 低干扰轮次：只使用整组延迟检测结果选节点，不逐个切换节点下载测速文件，避免影响手机正常上网。
-     * 仅当延迟最低的节点明显优于当前节点（超出 15% + 15ms 容差）时才切换，且每轮最多切换一次。
+     * 结束一轮：更新界面状态、下一轮时间与日志。
+     * 语义：原节点保持不变，只有候选里实测带宽明显更快时才切换到候选；否则保持原节点。
      */
-    private RoundOutcome runLatencyOnlyRound(ClashClient client, ClashClient.Plan plan, Prefs.Config cfg,
-                                             int seq, long roundStart, String prevSel, int nodeCount,
-                                             int[] localStatus, String[] notes, double[] speeds, long[] bytes,
-                                             int aliveTotal, ClashClient.DelayResult dr, boolean prefilterOk) {
-        String reason = "仅延迟模式";
-        if (!prefilterOk || dr.map == null) {
-            for (int i = 0; i < nodeCount; i++) {
-                localStatus[i] = AppState.NODE_FAILED;
-                notes[i] = "不可用";
-            }
-            synchronized (AppState.I.lock) {
-                for (int i = 0; i < nodeCount && i < AppState.I.nodes.size(); i++) {
-                    AppState.NodeResult r = AppState.I.nodes.get(i);
-                    r.status = AppState.NODE_FAILED;
-                    r.note = "不可用";
-                    r.latencyMs = -1;
-                }
-                AppState.I.roundLatencyOnly = false;
-                AppState.I.uiVersion++;
-            }
-            finalizeRound(seq, roundStart, nodeCount, localStatus, notes, speeds, bytes, aliveTotal,
-                    0, 0, 0, false, false, "", 0, 0,
-                    dr.kind == 1 ? "所有节点延迟检测失败，保持原节点"
-                            : "当前 Clash 不支持整组延迟检测，无法按延迟选节点（可将测速方式改为「带宽」）",
-                    prevSel, cfg, true);
-            return RoundOutcome.NORMAL;
-        }
-
-        int bestIdx = -1;
-        int bestLat = Integer.MAX_VALUE;
-        for (int i = 0; i < nodeCount; i++) {
-            int lat = dr.map.optInt(plan.nodes.get(i), 0);
-            if (lat > 0 && lat < bestLat) {
-                bestLat = lat;
-                bestIdx = i;
-            }
-        }
-        if (bestIdx < 0) {
-            for (int i = 0; i < nodeCount; i++) {
-                localStatus[i] = AppState.NODE_FAILED;
-                notes[i] = "不可用";
-            }
-            synchronized (AppState.I.lock) {
-                for (int i = 0; i < nodeCount && i < AppState.I.nodes.size(); i++) {
-                    AppState.NodeResult r = AppState.I.nodes.get(i);
-                    r.status = AppState.NODE_FAILED;
-                    r.note = "不可用";
-                    r.latencyMs = -1;
-                }
-                AppState.I.roundLatencyOnly = false;
-                AppState.I.uiVersion++;
-            }
-            finalizeRound(seq, roundStart, nodeCount, localStatus, notes, speeds, bytes, aliveTotal,
-                    0, 0, 0, false, false, "", 0, 0,
-                    "所有节点延迟检测失败，保持原节点", prevSel, cfg, true);
-            return RoundOutcome.NORMAL;
-        }
-
-        // 当前节点延迟与最低相差不大时保持当前，减少无谓切换
-        int curIdx = -1;
-        for (int i = 0; i < nodeCount; i++) {
-            if (plan.nodes.get(i).equals(prevSel)) {
-                curIdx = i;
-                break;
-            }
-        }
-        boolean keepCur = false;
-        if (curIdx >= 0) {
-            int curLat = dr.map.optInt(plan.nodes.get(curIdx), 0);
-            if (curLat > 0 && curLat <= bestLat * 1.15 + 15) {
-                keepCur = true;
-                bestIdx = curIdx;
-                bestLat = curLat;
-            }
-        }
-        for (int i = 0; i < nodeCount; i++) {
-            int lat = dr.map.optInt(plan.nodes.get(i), 0);
-            if (lat > 0) {
-                if (i == bestIdx) {
-                    localStatus[i] = AppState.NODE_OK;
-                    notes[i] = keepCur ? "保持当前" : "延迟最低";
-                } else {
-                    localStatus[i] = AppState.NODE_SKIPPED;
-                    notes[i] = "仅延迟";
-                }
-            } else {
-                localStatus[i] = AppState.NODE_FAILED;
-                notes[i] = "不可用";
-            }
-        }
-        final String winnerName = plan.nodes.get(bestIdx);
+    private void finalizeRound(int seq, long roundStart, int nodeCount, int[] localStatus, String[] notes,
+                               double[] speeds, long[] bytes, boolean selectedOk, boolean switched,
+                               String selectedName, double selectedSpeed, String prevSel, Prefs.Config cfg,
+                               int winnerIdx, String phaseText, String endLog) {
+        long roundEnd = System.currentTimeMillis();
+        long nextTick = roundStart + cfg.intervalSec * 1000L;
+        if (nextTick < roundEnd + 1200L) nextTick = roundEnd + 1200L;
         synchronized (AppState.I.lock) {
+            AppState.I.lastRoundEnd = roundEnd;
+            AppState.I.roundActive = false;
             for (int i = 0; i < nodeCount && i < AppState.I.nodes.size(); i++) {
                 AppState.NodeResult r = AppState.I.nodes.get(i);
-                int lat = dr.map.optInt(plan.nodes.get(i), 0);
-                r.latencyMs = lat > 0 ? lat : -1;
-                r.status = localStatus[i];
-                r.note = notes[i];
-                r.speedMbps = 0;
-                r.bytes = 0;
+                r.speedMbps = speeds[i];
+                r.bytes = bytes[i];
+                if (selectedOk && i == winnerIdx) {
+                    r.status = AppState.NODE_FASTEST;
+                    r.note = switched ? "已切换" : "保持最快";
+                } else if (localStatus[i] == AppState.NODE_FASTEST) {
+                    r.status = AppState.NODE_OK;
+                    r.note = "完成";
+                } else {
+                    r.status = localStatus[i];
+                    r.note = notes[i];
+                }
             }
-            AppState.I.currentLatencyMs = bestLat;
-            AppState.I.testedCount = 0;
-            AppState.I.doneCount = 0;
-            AppState.I.phaseText = keepCur
-                    ? "当前节点延迟最低（" + bestLat + " ms），保持不变"
-                    : "正在切换到延迟最低节点：" + winnerName + "（" + bestLat + " ms）";
+            AppState.I.current = prevSel == null ? "" : prevSel;
+            AppState.I.currentSpeed = 0;
+            AppState.I.fastest = "";
+            AppState.I.fastestSpeed = 0;
+            if (selectedOk) {
+                AppState.I.current = selectedName;
+                AppState.I.currentSpeed = selectedSpeed;
+                if (switched) {
+                    AppState.I.fastest = selectedName;
+                    AppState.I.fastestSpeed = selectedSpeed;
+                }
+            }
+            AppState.I.currentLatencyMs = 0;
+            AppState.I.roundLatencyOnly = false;
+            AppState.I.nextRoundAt = nextTick;
+            AppState.I.phaseText = phaseText;
             AppState.I.uiVersion++;
         }
-        updateNotification(false);
-        Log.i(TAG, "延迟预筛（" + reason + "）：" + aliveTotal + " 个可用节点，最低延迟 " + bestLat + " ms（"
-                + winnerName + "），本轮不下载测速文件");
-
-        boolean selectedOk = false;
-        boolean switched = false;
-        String finalError = "";
-        if (keepCur || winnerName.equals(prevSel)) {
-            selectedOk = true;
-            switched = false;
-        } else {
-            try {
-                client.selectNode(plan.group, winnerName);
-                String nowSel = client.getGroupNow(plan.group);
-                if (winnerName.equals(nowSel)) {
-                    selectedOk = true;
-                    switched = true;
-                    Log.i(TAG, "已按延迟切换到：" + winnerName + "（" + bestLat + " ms）");
-                } else {
-                    finalError = "延迟最低节点切换校验失败，保持原节点";
-                    Log.w(TAG, "按延迟切换后校验失败，尝试恢复原选择：" + prevSel);
-                    restoreSelection(client, plan.group, prevSel);
-                }
-            } catch (IOException e) {
-                finalError = "切换到延迟最低节点失败：" + e.getMessage();
-                Log.w(TAG, "按延迟切换失败：" + e.getMessage());
-                restoreSelection(client, plan.group, prevSel);
-            }
-        }
-        finalizeRound(seq, roundStart, nodeCount, localStatus, notes, speeds, bytes, aliveTotal,
-                0, aliveTotal > 0 ? aliveTotal - 1 : 0, 0, selectedOk, switched, winnerName, 0, bestLat,
-                finalError, prevSel, cfg, true);
-        return RoundOutcome.NORMAL;
+        updateNotification(true);
+        Log.i(TAG, endLog);
     }
 
     private RoundOutcome runRound(ClashClient client, ClashClient.Plan plan, Prefs.Config cfg) {
         long roundStart = System.currentTimeMillis();
         String prevSel = plan.currentNow == null ? "" : plan.currentNow;
         int nodeCount = plan.nodes.size();
+        if (nodeCount == 0) return RoundOutcome.NORMAL;
+
         int[] localStatus = new int[nodeCount];
         String[] notes = new String[nodeCount];
         double[] speeds = new double[nodeCount];
@@ -964,15 +732,9 @@ public class EngineService extends Service {
             AppState.I.uiVersion++;
         }
         updateNotification(true);
-        boolean screenOn = isScreenOn();
-        boolean charging = isCharging();
-        boolean latencyOnly = cfg.testMode == Prefs.MODE_LATENCY;
-        boolean fullBandwidth = isFullBandwidthRound(cfg, screenOn, charging);
-        int candidateLimit = latencyOnly ? cfg.candidateCount : effectiveCandidateLimit(cfg, fullBandwidth);
         Log.i(TAG, "开始第 " + seq + " 轮测速：策略组「" + plan.group + "」，节点 " + nodeCount
-                + " 个，方式 " + roundModeDesc(cfg, screenOn, charging)
-                + (latencyOnly ? "" : "（本轮候选上限 " + candidateLimit + " 个）")
-                + "，单次 " + cfg.testSizeKb + " KB");
+                + " 个，候选数 " + cfg.candidateCount + "，单次 " + cfg.testSizeKb + " KB（测速时保持原节点「"
+                + prevSel + "」，只有实测更快才切换）");
 
         ClashClient.DelayResult dr;
         try {
@@ -998,9 +760,16 @@ public class EngineService extends Service {
         int shortlistTotal = 0;
         int skippedTotal = 0;
         int completed = 0;
-        boolean currentAdded = false;
         boolean prefilterOk = false;
         boolean[] chosen = new boolean[nodeCount];
+        int currentIdx = -1;
+        for (int i = 0; i < nodeCount; i++) {
+            if (plan.nodes.get(i).equals(prevSel)) {
+                currentIdx = i;
+                break;
+            }
+        }
+        boolean currentQueued = false;
 
         if (dr.kind == 0 && dr.map != null) {
             prefilterOk = true;
@@ -1015,7 +784,14 @@ public class EngineService extends Service {
                     notes[i] = "不可用";
                 }
             }
-            int want = Math.max(1, Math.min(candidateLimit, aliveTotal));
+            // 当前节点（若为该组里的具体节点且延迟可用）先占一个基准位
+            if (currentIdx >= 0 && localStatus[currentIdx] == AppState.NODE_QUEUED) {
+                chosen[currentIdx] = true;
+                currentQueued = true;
+                shortlistTotal++;
+            }
+            // 再从「其他节点」里按延迟从低到高选出前 N 个候选
+            int want = Math.min(cfg.candidateCount, aliveTotal - (currentQueued ? 1 : 0));
             for (int k = 0; k < want; k++) {
                 int best = -1;
                 int bestLat = Integer.MAX_VALUE;
@@ -1031,18 +807,6 @@ public class EngineService extends Service {
                 chosen[best] = true;
                 shortlistTotal++;
             }
-            if (cfg.includeCurrent && !prevSel.isEmpty()) {
-                for (int i = 0; i < nodeCount; i++) {
-                    if (localStatus[i] == AppState.NODE_QUEUED && plan.nodes.get(i).equals(prevSel)) {
-                        if (!chosen[i]) {
-                            chosen[i] = true;
-                            shortlistTotal++;
-                            currentAdded = true;
-                        }
-                        break;
-                    }
-                }
-            }
             for (int i = 0; i < nodeCount; i++) {
                 if (localStatus[i] == AppState.NODE_QUEUED && !chosen[i]) {
                     localStatus[i] = AppState.NODE_SKIPPED;
@@ -1056,11 +820,14 @@ public class EngineService extends Service {
                 notes[i] = "不可用";
             }
         } else {
+            // 内核不支持整组延迟检测：退化为直接测当前节点 + 其余全部节点
             for (int i = 0; i < nodeCount; i++) {
                 localStatus[i] = AppState.NODE_QUEUED;
                 notes[i] = "待测速";
                 aliveTotal++;
+                chosen[i] = true;
             }
+            currentQueued = currentIdx >= 0;
             shortlistTotal = aliveTotal;
             Log.w(TAG, "延迟预检不可用，跳过候选短名单，改为直接测速全部节点");
         }
@@ -1075,22 +842,16 @@ public class EngineService extends Service {
                 r.status = localStatus[i];
                 r.note = notes[i];
             }
-            AppState.I.testedCount = latencyOnly ? 0 : shortlistTotal;
+            AppState.I.testedCount = shortlistTotal;
             AppState.I.doneCount = 0;
-            AppState.I.roundLatencyOnly = latencyOnly;
             AppState.I.uiVersion++;
-        }
-
-        if (latencyOnly) {
-            return runLatencyOnlyRound(client, plan, cfg, seq, roundStart, prevSel, nodeCount, localStatus,
-                    notes, speeds, bytes, aliveTotal, dr, prefilterOk);
         }
 
         if (prefilterOk) {
             if (shortlistTotal > 0) {
-                Log.i(TAG, "延迟预筛：" + aliveTotal + " 个可用节点，候选上限 " + candidateLimit
-                        + "，进入带宽测速 " + shortlistTotal + " 个" + (currentAdded ? "（含当前节点）" : "")
-                        + "，候选外不测 " + skippedTotal + " 个");
+                Log.i(TAG, "延迟预筛：" + aliveTotal + " 个可用节点，其他节点取延迟最短的 " + cfg.candidateCount
+                        + " 个" + (currentQueued ? "，当前节点作为基准一起测" : "") + "，进入带宽测速 "
+                        + shortlistTotal + " 个，候选外不测 " + skippedTotal + " 个");
             } else {
                 Log.i(TAG, "延迟预筛：" + nodeCount + " 个节点全部不可用");
             }
@@ -1098,34 +859,57 @@ public class EngineService extends Service {
         updateNotification(false);
 
         if (shortlistTotal == 0) {
-            finalizeRound(seq, roundStart, nodeCount, localStatus, notes, speeds, bytes, aliveTotal,
-                    shortlistTotal, skippedTotal, completed, false, false, "", 0, 0,
-                    "所有节点延迟检测失败，保持原节点", prevSel, cfg, false);
+            finalizeRound(seq, roundStart, nodeCount, localStatus, notes, speeds, bytes, false, false, "", 0,
+                    prevSel, cfg, -1, "所有节点延迟检测失败，保持原节点",
+                    String.format(Locale.ROOT,
+                            "第 %d 轮结束：耗时 %.1f 秒，延迟可用 %d/%d 个，所有节点延迟检测失败，保持原节点「%s」，下一轮间隔 %d 秒",
+                            seq, (System.currentTimeMillis() - roundStart) / 1000.0, aliveTotal, nodeCount,
+                            prevSel, cfg.intervalSec));
             return RoundOutcome.NORMAL;
         }
+
+        // 测速顺序：当前节点先测（不切换，作为基准），其余候选按延迟从低到高
+        int[] order = new int[shortlistTotal];
+        int oi = 0;
+        if (currentQueued) order[oi++] = currentIdx;
+        while (oi < shortlistTotal) {
+            int best = -1;
+            int bestLat = Integer.MAX_VALUE;
+            for (int i = 0; i < nodeCount; i++) {
+                if (!chosen[i] || localStatus[i] != AppState.NODE_QUEUED || i == currentIdx) continue;
+                boolean already = false;
+                for (int k = 0; k < oi; k++) {
+                    if (order[k] == i) {
+                        already = true;
+                        break;
+                    }
+                }
+                if (already) continue;
+                if (prefilterOk) {
+                    int lat = dr.map.optInt(plan.nodes.get(i), 0);
+                    if (lat > 0 && lat < bestLat) {
+                        bestLat = lat;
+                        best = i;
+                    }
+                } else if (best < 0) {
+                    best = i;
+                }
+            }
+            if (best < 0) break;
+            order[oi++] = best;
+        }
+        int orderLen = oi;
 
         boolean aborted = false;
         boolean configChanged = false;
         boolean apiLost = false;
-        boolean screenAbort = false;
         boolean timeAbort = false;
-        // 智能快速带宽测速：最多持续 9 秒，避免网络差时长时间占用主策略组
-        long quickDeadline = (cfg.testMode == Prefs.MODE_SMART && !fullBandwidth)
-                ? System.currentTimeMillis() + 9000 : Long.MAX_VALUE;
+        int slowFails = 0;
         int idx = 0;
-        for (int i = 0; i < nodeCount; i++) {
-            if (localStatus[i] != AppState.NODE_QUEUED) continue;
+        for (int pos = 0; pos < orderLen; pos++) {
+            int i = order[pos];
             if (stop) {
                 aborted = true;
-                break;
-            }
-            if (System.currentTimeMillis() > quickDeadline) {
-                timeAbort = true;
-                break;
-            }
-            if (cfg.testMode == Prefs.MODE_SMART && fullBandwidth && (isScreenOn() || !isCharging())) {
-                // 智能模式的完整带宽测速（息屏充电）中途屏幕亮起或停止充电：停止继续切换节点，避免影响正在使用手机
-                screenAbort = true;
                 break;
             }
             ClashClient.Plan np;
@@ -1146,82 +930,96 @@ public class EngineService extends Service {
                 break;
             }
 
+            boolean isCur = (i == currentIdx);
+            String nodeName = plan.nodes.get(i);
             idx++;
             synchronized (AppState.I.lock) {
-                AppState.I.phaseText = "正在测速 " + idx + "/" + shortlistTotal + "：" + plan.nodes.get(i);
+                AppState.I.phaseText = "正在测速 " + idx + "/" + shortlistTotal + "：" + nodeName
+                        + (isCur ? "（原节点基准）" : "");
                 if (i < AppState.I.nodes.size()) {
                     AppState.NodeResult r = AppState.I.nodes.get(i);
                     r.status = AppState.NODE_TESTING;
-                    r.note = "测速中…";
+                    r.note = isCur ? "基准测速中…" : "测速中…";
                 }
                 AppState.I.uiVersion++;
             }
             updateNotification(false);
 
-            try {
-                client.selectNode(plan.group, plan.nodes.get(i));
-            } catch (IOException e) {
-                localStatus[i] = AppState.NODE_FAILED;
-                notes[i] = "切换失败";
-                synchronized (AppState.I.lock) {
-                    if (i < AppState.I.nodes.size()) {
-                        AppState.NodeResult r = AppState.I.nodes.get(i);
-                        r.status = AppState.NODE_FAILED;
-                        r.speedMbps = 0;
-                        r.bytes = 0;
-                        r.note = "切换失败";
-                    }
-                    AppState.I.doneCount++;
-                    AppState.I.uiVersion++;
-                }
-                Log.w(TAG, "切换节点失败 " + plan.nodes.get(i) + "：" + e.getMessage());
-                updateNotification(false);
+            if (!isCur) {
                 try {
-                    ClashClient.Plan chk = ClashClient.fetchPlan(client, cfg);
-                    if (!chk.group.equals(plan.group) || chk.fingerprint != plan.fingerprint) {
+                    client.selectNode(plan.group, nodeName);
+                } catch (IOException e) {
+                    localStatus[i] = AppState.NODE_FAILED;
+                    notes[i] = "切换失败";
+                    synchronized (AppState.I.lock) {
+                        if (i < AppState.I.nodes.size()) {
+                            AppState.NodeResult r = AppState.I.nodes.get(i);
+                            r.status = AppState.NODE_FAILED;
+                            r.speedMbps = 0;
+                            r.bytes = 0;
+                            r.note = "切换失败";
+                        }
+                        AppState.I.doneCount++;
+                        AppState.I.uiVersion++;
+                    }
+                    Log.w(TAG, "切换节点失败 " + nodeName + "：" + e.getMessage());
+                    restoreSelection(client, plan.group, prevSel);
+                    updateNotification(false);
+                    try {
+                        ClashClient.Plan chk = ClashClient.fetchPlan(client, cfg);
+                        if (!chk.group.equals(plan.group) || chk.fingerprint != plan.fingerprint) {
+                            configChanged = true;
+                            aborted = true;
+                            break;
+                        }
+                    } catch (IOException ioe) {
+                        apiLost = true;
+                        aborted = true;
+                        break;
+                    } catch (ClashClient.PlanException pe) {
                         configChanged = true;
                         aborted = true;
                         break;
                     }
-                } catch (IOException ioe) {
-                    apiLost = true;
-                    aborted = true;
-                    break;
-                } catch (ClashClient.PlanException pe) {
-                    configChanged = true;
-                    aborted = true;
-                    break;
+                    continue;
                 }
-                continue;
+                sleepQuiet(150);
             }
 
-            sleepQuiet(150);
-            try {
-                SpeedTester.Result sr = null;
-                IOException lastErr = null;
-                for (int attempt = 0; attempt < 2 && sr == null; attempt++) {
-                    long attemptStart = System.currentTimeMillis();
-                    try {
-                        if (attempt > 0) {
-                            // 切换节点后的首个连接偶尔会被重置：重新选一次节点并稍等后重试
-                            client.selectNode(plan.group, plan.nodes.get(i));
-                            sleepQuiet(180);
-                        }
-                        sr = SpeedTester.download(plan.proxyPort, cfg.testUrl, cfg.testSizeKb, cfg.timeoutSec);
-                    } catch (IOException e) {
-                        lastErr = e;
-                        long dur = System.currentTimeMillis() - attemptStart;
-                        // 只有「刚切换后瞬间被重置」这类快速失败才值得重试；已经等了很久的失败直接跳过，避免拖长干扰时间
-                        if (attempt == 0 && dur < 1500) {
-                            Log.w(TAG, "测速首次失败，重试 " + plan.nodes.get(i) + "：" + e.getMessage());
-                            sleepQuiet(200);
-                        } else {
-                            break;
-                        }
+            SpeedTester.Result sr = null;
+            IOException lastErr = null;
+            long failDur = 0;
+            int dlTimeout = Math.min(cfg.timeoutSec, 6);
+            for (int attempt = 0; attempt < 2 && sr == null; attempt++) {
+                long attemptStart = System.currentTimeMillis();
+                try {
+                    if (attempt > 0) {
+                        client.selectNode(plan.group, nodeName);
+                        sleepQuiet(180);
+                    }
+                    sr = SpeedTester.download(plan.proxyPort, cfg.testUrl, cfg.testSizeKb, dlTimeout);
+                } catch (IOException e) {
+                    lastErr = e;
+                    long dur = System.currentTimeMillis() - attemptStart;
+                    failDur = Math.max(failDur, dur);
+                    // 只有「刚切换后瞬间被重置」这类快速失败才值得重试；等待很久才失败的直接跳过
+                    if (attempt == 0 && dur < 1500) {
+                        Log.w(TAG, "测速首次失败，重试 " + nodeName + "：" + e.getMessage());
+                        sleepQuiet(200);
+                    } else {
+                        break;
                     }
                 }
-                if (sr == null) throw lastErr != null ? lastErr : new IOException("连接失败");
-                completed++;
+            }
+
+            // 关键：每个候选测完立即切回原节点，测速过程中原节点始终是默认选择
+            if (!isCur) {
+                restoreSelectionQuiet(client, plan.group, prevSel);
+                sleepQuiet(60);
+            }
+
+            completed++;
+            if (sr != null) {
                 localStatus[i] = AppState.NODE_OK;
                 notes[i] = "完成";
                 speeds[i] = sr.mbps;
@@ -1235,16 +1033,17 @@ public class EngineService extends Service {
                         r.note = "完成";
                     }
                     AppState.I.doneCount++;
-                    AppState.I.current = plan.nodes.get(i);
-                    AppState.I.currentSpeed = sr.mbps;
+                    if (isCur) {
+                        AppState.I.current = nodeName;
+                        AppState.I.currentSpeed = sr.mbps;
+                    }
                     AppState.I.uiVersion++;
                 }
-                Log.i(TAG, String.format(Locale.ROOT, "测速 %s：%.2f Mbps（%d KB，%.2f 秒）",
-                        plan.nodes.get(i), sr.mbps, sr.bytes / 1024, sr.seconds));
-            } catch (IOException e) {
-                completed++;
+                Log.i(TAG, String.format(Locale.ROOT, "测速 %s%s：%.2f Mbps（%d KB，%.2f 秒）",
+                        nodeName, isCur ? "（原节点）" : "", sr.mbps, sr.bytes / 1024, sr.seconds));
+            } else {
                 localStatus[i] = AppState.NODE_FAILED;
-                notes[i] = shortFailNote(e.getMessage());
+                notes[i] = shortFailNote(lastErr == null ? null : lastErr.getMessage());
                 synchronized (AppState.I.lock) {
                     if (i < AppState.I.nodes.size()) {
                         AppState.NodeResult r = AppState.I.nodes.get(i);
@@ -1256,11 +1055,20 @@ public class EngineService extends Service {
                     AppState.I.doneCount++;
                     AppState.I.uiVersion++;
                 }
-                Log.w(TAG, "测速失败 " + plan.nodes.get(i) + "：" + e.getMessage());
+                Log.w(TAG, "测速失败 " + nodeName + (isCur ? "（原节点）" : "") + "："
+                        + (lastErr == null ? "未知错误" : lastErr.getMessage()));
+                // 网络异常时每个候选都要等好几秒才失败，连续 2 个慢失败就提前结束本轮，避免整轮拖太久
+                if (failDur >= 3000) slowFails++;
+                else slowFails = 0;
+                if (slowFails >= 2) {
+                    timeAbort = true;
+                    updateNotification(false);
+                    break;
+                }
             }
             updateNotification(false);
         }
-        if (screenAbort || timeAbort) {
+        if (timeAbort) {
             for (int i = 0; i < nodeCount; i++) {
                 if (localStatus[i] == AppState.NODE_QUEUED) {
                     localStatus[i] = AppState.NODE_SKIPPED;
@@ -1275,97 +1083,128 @@ public class EngineService extends Service {
                     }
                 }
             }
-            Log.i(TAG, timeAbort ? "快速测速超过 9 秒，提前结束本轮，避免长时间影响使用"
-                    : "屏幕亮起或停止充电，提前结束带宽测速，避免影响手机正常使用");
+            Log.i(TAG, "连续 2 个候选测速超时/失败，提前结束本轮剩余测速，避免长时间占用主策略组");
             updateNotification(false);
         }
         if (stop) aborted = true;
 
-        if (aborted) {
-            if (apiLost) {
-                Log.w(TAG, "测速过程中 Clash 控制接口失去响应，重新发现控制接口");
-                disconnectState("Clash 接口暂时不可用，正在重新识别…");
-                return RoundOutcome.API_LOST;
-            }
-            if (configChanged) {
-                Log.i(TAG, "检测到配置/机场切换，中止旧轮并按新配置重新识别");
-                boolean pausedEnd = paused;
-                synchronized (AppState.I.lock) {
-                    AppState.I.roundActive = false;
-                    AppState.I.lastRoundEnd = System.currentTimeMillis();
-                    AppState.I.nodeCount = 0;
-                    AppState.I.testedCount = 0;
-                    AppState.I.doneCount = 0;
-                    AppState.I.fastest = "";
-                    AppState.I.fastestSpeed = 0;
-                    AppState.I.nextRoundAt = 0;
-                    AppState.I.error = "";
-                    AppState.I.phaseText = pausedEnd ? "已暂停自动测速" : "检测到配置切换，正在重新识别节点…";
-                    AppState.I.uiVersion++;
-                }
-                updateNotification(true);
-                return RoundOutcome.CONFIG_CHANGED;
-            }
-            restoreSelection(client, plan.group, prevSel);
-            synchronized (AppState.I.lock) {
-                AppState.I.roundActive = false;
-                AppState.I.lastRoundEnd = System.currentTimeMillis();
-                AppState.I.phaseText = "已停止";
-                AppState.I.uiVersion++;
-            }
-            updateNotification(true);
-            return RoundOutcome.STOPPED;
-        }
-
-        int best = -1;
-        double bestSpeed = 0;
+        // 决定最终选择：原节点保持默认，只有候选实测带宽明显更快才切换
+        boolean curOk = currentIdx >= 0 && localStatus[currentIdx] == AppState.NODE_OK;
+        double curSpeed = curOk ? speeds[currentIdx] : 0;
+        int bestCand = -1;
+        double bestCandSpeed = 0;
         for (int i = 0; i < nodeCount; i++) {
-            if (localStatus[i] == AppState.NODE_OK && speeds[i] > bestSpeed) {
-                bestSpeed = speeds[i];
-                best = i;
+            if (i == currentIdx) continue;
+            if (localStatus[i] == AppState.NODE_OK && speeds[i] > bestCandSpeed) {
+                bestCandSpeed = speeds[i];
+                bestCand = i;
             }
         }
+        String bestCandName = bestCand >= 0 ? plan.nodes.get(bestCand) : "";
 
-        String finalError = "";
         boolean selectedOk = false;
         boolean switched = false;
-        String selectedName = "";
+        String selectedName = prevSel;
+        double selectedSpeed = curSpeed;
+        String finalError = "";
+        String phase;
+        String endLog;
+        int winnerIdx = -1;
 
-        if (best >= 0) {
-            String bestName = plan.nodes.get(best);
-            synchronized (AppState.I.lock) {
-                AppState.I.phaseText = "正在切换到最快节点：" + bestName + "（" + fmtSpeed(bestSpeed) + "）";
-                AppState.I.uiVersion++;
-            }
-            updateNotification(true);
-            try {
-                client.selectNode(plan.group, bestName);
-                String nowSel = client.getGroupNow(plan.group);
-                if (bestName.equals(nowSel)) {
-                    selectedOk = true;
-                    selectedName = bestName;
-                    switched = !bestName.equals(prevSel);
-                    Log.i(TAG, String.format(Locale.ROOT, "已切换到最快节点：%s（%.2f Mbps）%s",
-                            bestName, bestSpeed, switched ? "，选择已变更" : "，与原选择相同"));
+        if (aborted) {
+            restoreSelection(client, plan.group, prevSel);
+            finalError = configChanged ? "配置已变化，本轮中止" : (apiLost ? "Clash 接口暂时不可用，本轮中止" : "本轮已中止");
+            phase = finalError;
+            endLog = String.format(Locale.ROOT, "第 %d 轮结束：耗时 %.1f 秒，本轮中止（%s），保持原节点「%s」，下一轮间隔 %d 秒",
+                    seq, (System.currentTimeMillis() - roundStart) / 1000.0, finalError, prevSel, cfg.intervalSec);
+        } else {
+            boolean wantSwitch = false;
+            if (bestCand >= 0) {
+                if (curOk) {
+                    // 需要比原节点快 5% 以上才切换，避免测量波动导致来回切
+                    wantSwitch = bestCandSpeed > curSpeed * 1.05;
                 } else {
-                    finalError = "最快节点切换校验失败";
-                    Log.w(TAG, "最快节点 " + bestName + " 切换后校验失败，尝试恢复原选择");
+                    wantSwitch = true;
+                }
+            }
+            if (wantSwitch) {
+                try {
+                    client.selectNode(plan.group, bestCandName);
+                    String nowSel = client.getGroupNow(plan.group);
+                    if (bestCandName.equals(nowSel)) {
+                        selectedOk = true;
+                        switched = true;
+                        selectedName = bestCandName;
+                        selectedSpeed = bestCandSpeed;
+                        winnerIdx = bestCand;
+                    } else {
+                        finalError = "切换校验失败，保持原节点";
+                        Log.w(TAG, "切换到候选最快节点校验失败，恢复原节点：" + prevSel);
+                        restoreSelection(client, plan.group, prevSel);
+                    }
+                } catch (IOException e) {
+                    finalError = "切换到候选最快节点失败：" + e.getMessage();
+                    Log.w(TAG, "切换到候选最快节点失败：" + e.getMessage());
                     restoreSelection(client, plan.group, prevSel);
                 }
-            } catch (IOException e) {
-                finalError = "切换到最快节点失败：" + e.getMessage();
-                Log.w(TAG, "切换到最快节点 " + bestName + " 失败：" + e.getMessage());
+            } else if (curOk) {
+                // 不快就不换：确认仍选中原节点
+                selectedOk = true;
+                switched = false;
+                selectedName = prevSel;
+                selectedSpeed = curSpeed;
+                winnerIdx = currentIdx;
+                try {
+                    String nowSel = client.getGroupNow(plan.group);
+                    if (!prevSel.equals(nowSel)) restoreSelection(client, plan.group, prevSel);
+                } catch (IOException ignored) {
+                }
+            } else {
+                // 原节点未测成、也没有可用候选
                 restoreSelection(client, plan.group, prevSel);
+                finalError = "所有候选节点测速失败，保持原节点";
             }
-        } else {
-            finalError = "所有候选节点测速失败，保持原节点";
-            Log.w(TAG, "所有候选节点测速失败，恢复原选择：" + prevSel);
-            restoreSelection(client, plan.group, prevSel);
+
+            if (selectedOk) {
+                if (switched) {
+                    phase = curOk
+                            ? String.format(Locale.ROOT, "第 %d 轮完成：已切换到「%s」（%s，原节点 %s）",
+                                    seq, selectedName, fmtSpeed(selectedSpeed), fmtSpeed(curSpeed))
+                            : String.format(Locale.ROOT, "第 %d 轮完成：已切换到「%s」（%s）",
+                                    seq, selectedName, fmtSpeed(selectedSpeed));
+                } else if (bestCand >= 0) {
+                    phase = String.format(Locale.ROOT, "第 %d 轮完成：原节点「%s」更快（%s），保持不换（候选最快 %s）",
+                            seq, selectedName, fmtSpeed(curSpeed), fmtSpeed(bestCandSpeed));
+                } else {
+                    phase = String.format(Locale.ROOT, "第 %d 轮完成：原节点「%s」最快（%s），候选均未超过，保持不换",
+                            seq, selectedName, fmtSpeed(curSpeed));
+                }
+            } else {
+                phase = finalError.isEmpty() ? "本轮未选出可用节点" : finalError;
+            }
+            String curDesc = curOk ? String.format(Locale.ROOT, "%.2f Mbps", curSpeed) : "未测成功";
+            String candDesc = bestCand >= 0 ? String.format(Locale.ROOT, "%s %.2f Mbps", bestCandName, bestCandSpeed) : "无";
+            String resultDesc;
+            if (selectedOk) {
+                resultDesc = switched
+                        ? String.format(Locale.ROOT, "切换到 %s（%.2f Mbps）", selectedName, selectedSpeed)
+                        : String.format(Locale.ROOT, "保持原节点 %s（%.2f Mbps）", selectedName, selectedSpeed);
+            } else {
+                resultDesc = finalError;
+            }
+            endLog = String.format(Locale.ROOT,
+                    "第 %d 轮结束：耗时 %.1f 秒，延迟可用 %d/%d 个，带宽测速 %d 个（候选外 %d 个），测速完成 %d 个，原节点「%s」（%s），候选最快：%s，结果：%s，下一轮间隔 %d 秒",
+                    seq, (System.currentTimeMillis() - roundStart) / 1000.0, aliveTotal, nodeCount, shortlistTotal,
+                    skippedTotal, completed, prevSel, curDesc, candDesc, resultDesc, cfg.intervalSec);
         }
 
-        finalizeRound(seq, roundStart, nodeCount, localStatus, notes, speeds, bytes, aliveTotal,
-                shortlistTotal, skippedTotal, completed, selectedOk, switched, selectedName, bestSpeed,
-                0, finalError, prevSel, cfg, false);
+        finalizeRound(seq, roundStart, nodeCount, localStatus, notes, speeds, bytes, selectedOk, switched,
+                selectedName, selectedSpeed, prevSel, cfg, winnerIdx, phase, endLog);
+        if (aborted) {
+            if (stop) return RoundOutcome.STOPPED;
+            if (configChanged) return RoundOutcome.CONFIG_CHANGED;
+            if (apiLost) return RoundOutcome.API_LOST;
+        }
         return RoundOutcome.NORMAL;
     }
 }
