@@ -13,11 +13,17 @@ public final class Prefs {
             "剩余流量,距离下次重置,下次重置,套餐到期,到期时间,过期时间,流量重置,官网,最新地址,发布页,客服,公告,订阅,续费,邀请,traffic,expire,reset,website";
     public static final String DEFAULT_CONTROLLER = "127.0.0.1:9090";
 
+    /** 测速方式：智能（亮屏只测延迟，息屏测带宽）/ 仅延迟（不切换节点测带宽）/ 带宽（总是逐个切换节点测带宽）。 */
+    public static final int MODE_SMART = 0;
+    public static final int MODE_LATENCY = 1;
+    public static final int MODE_BANDWIDTH = 2;
+
     public static final class Config {
         public int intervalSec = 60;
         public int candidateCount = 5;
         public boolean includeCurrent = true;
         public int testSizeKb = 256;
+        public int testMode = MODE_SMART;
         public String testUrl = DEFAULT_TEST_URL;
         public int timeoutSec = 12;
         public int latencyTimeoutMs = 2500;
@@ -30,6 +36,7 @@ public final class Prefs {
             if (o == null) return true;
             return intervalSec != o.intervalSec || candidateCount != o.candidateCount
                     || includeCurrent != o.includeCurrent || testSizeKb != o.testSizeKb
+                    || testMode != o.testMode
                     || timeoutSec != o.timeoutSec || latencyTimeoutMs != o.latencyTimeoutMs
                     || !testUrl.equals(o.testUrl) || !latencyUrl.equals(o.latencyUrl)
                     || !excludeKeywords.equals(o.excludeKeywords)
@@ -50,6 +57,7 @@ public final class Prefs {
         cfg.candidateCount = clamp(p.getInt("candidate_count", cfg.candidateCount), 1, 512);
         cfg.includeCurrent = p.getBoolean("include_current", cfg.includeCurrent);
         cfg.testSizeKb = clamp(p.getInt("test_size_kb", cfg.testSizeKb), 64, 51200);
+        cfg.testMode = clamp(p.getInt("test_mode", cfg.testMode), MODE_SMART, MODE_BANDWIDTH);
         String tu = p.getString("test_url", cfg.testUrl);
         if (tu != null && tu.startsWith("http")) cfg.testUrl = tu.trim();
         cfg.timeoutSec = clamp(p.getInt("timeout_sec", cfg.timeoutSec), 5, 60);
@@ -71,6 +79,7 @@ public final class Prefs {
                 .putInt("candidate_count", clamp(cfg.candidateCount, 1, 512))
                 .putBoolean("include_current", cfg.includeCurrent)
                 .putInt("test_size_kb", clamp(cfg.testSizeKb, 64, 51200))
+                .putInt("test_mode", clamp(cfg.testMode, MODE_SMART, MODE_BANDWIDTH))
                 .putString("test_url", cfg.testUrl)
                 .putInt("timeout_sec", clamp(cfg.timeoutSec, 5, 60))
                 .putInt("latency_timeout_ms", clamp(cfg.latencyTimeoutMs, 500, 10000))

@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
     private EditText edSize;
     private EditText edUrl;
     private Button btnUnit;
+    private Button btnMode;
 
     private long lastUiVersion = -1;
     private int lastRunning = -1;
@@ -263,7 +264,7 @@ public class MainActivity extends Activity {
         titleCol.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         TextView title = makeText("Clash Auto Select", 23, C_TEXT, true);
         titleCol.addView(title);
-        TextView subtitle = makeText("先按延迟筛选候选，再实测下载带宽并切换到最快节点", 12, C_TEXT2, false);
+        TextView subtitle = makeText("亮屏或未充电只测延迟不切节点，息屏充电才测带宽", 12, C_TEXT2, false);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         slp.topMargin = dp(4);
@@ -457,6 +458,31 @@ public class MainActivity extends Activity {
         rowCand.addView(tCand);
         setCard.addView(rowCand);
 
+        LinearLayout rowMode = new LinearLayout(this);
+        rowMode.setOrientation(LinearLayout.HORIZONTAL);
+        rowMode.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rml = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rml.bottomMargin = dp(8);
+        rowMode.setLayoutParams(rml);
+        TextView lMode = makeText("测速方式", 13, C_TEXT2, false);
+        lMode.setLayoutParams(new LinearLayout.LayoutParams(dp(94), LinearLayout.LayoutParams.WRAP_CONTENT));
+        rowMode.addView(lMode);
+        btnMode = makeButton("智能", C_CARD, 0xFFF1F5F9, C_BORDER, C_TEXT, 1);
+        LinearLayout.LayoutParams bml = new LinearLayout.LayoutParams(dp(110), LinearLayout.LayoutParams.WRAP_CONTENT);
+        btnMode.setLayoutParams(bml);
+        btnMode.setPadding(dp(6), dp(8), dp(6), dp(8));
+        rowMode.addView(btnMode);
+        TextView tMode = makeText("智能：亮屏或未充电只测延迟，息屏充电才测带宽", 11, C_TEXT3, false);
+        tMode.setGravity(Gravity.END);
+        tMode.setSingleLine(true);
+        tMode.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tml = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tml.leftMargin = dp(8);
+        tMode.setLayoutParams(tml);
+        rowMode.addView(tMode);
+        setCard.addView(rowMode);
+
         LinearLayout rowSize = new LinearLayout(this);
         rowSize.setOrientation(LinearLayout.HORIZONTAL);
         rowSize.setGravity(Gravity.CENTER_VERTICAL);
@@ -584,12 +610,34 @@ public class MainActivity extends Activity {
                 btnUnit.setText("MB".contentEquals(btnUnit.getText()) ? "KB" : "MB");
             }
         });
+        btnMode.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String cur = btnMode.getText().toString();
+                if ("智能".contentEquals(cur)) btnMode.setText("仅延迟");
+                else if ("仅延迟".contentEquals(cur)) btnMode.setText("带宽");
+                else btnMode.setText("智能");
+            }
+        });
+    }
+
+    private static String modeLabelOf(int mode) {
+        if (mode == Prefs.MODE_LATENCY) return "仅延迟";
+        if (mode == Prefs.MODE_BANDWIDTH) return "带宽";
+        return "智能";
+    }
+
+    private static int modeValueOf(String label) {
+        if ("仅延迟".contentEquals(label)) return Prefs.MODE_LATENCY;
+        if ("带宽".contentEquals(label)) return Prefs.MODE_BANDWIDTH;
+        return Prefs.MODE_SMART;
     }
 
     private void loadPrefsToFields() {
         uiCfg = Prefs.load(this);
         edInterval.setText(String.valueOf(uiCfg.intervalSec));
         edCand.setText(String.valueOf(uiCfg.candidateCount));
+        btnMode.setText(modeLabelOf(uiCfg.testMode));
         int kb = uiCfg.testSizeKb;
         if (kb >= 1024 && kb % 1024 == 0) {
             edSize.setText(String.valueOf(kb / 1024));
@@ -603,8 +651,16 @@ public class MainActivity extends Activity {
 
     private void updateSettingsHint() {
         String sizeStr = formatSizeKb(uiCfg.testSizeKb);
-        tvHint.setText(String.format(Locale.ROOT, "每 %d 秒一轮 · 延迟前 %d 个节点测带宽%s · 每个 %s · 保存后生效",
-                uiCfg.intervalSec, uiCfg.candidateCount, uiCfg.includeCurrent ? "（含当前节点）" : "", sizeStr));
+        if (uiCfg.testMode == Prefs.MODE_LATENCY) {
+            tvHint.setText(String.format(Locale.ROOT, "每 %d 秒一轮 · 仅延迟模式：不切换节点测带宽，不影响正常上网 · 保存后生效",
+                    uiCfg.intervalSec));
+        } else if (uiCfg.testMode == Prefs.MODE_BANDWIDTH) {
+            tvHint.setText(String.format(Locale.ROOT, "每 %d 秒一轮 · 带宽模式：逐个切换节点测延迟前 %d 个%s，测速时其他应用可能短暂断网",
+                    uiCfg.intervalSec, uiCfg.candidateCount, uiCfg.includeCurrent ? "（含当前）" : ""));
+        } else {
+            tvHint.setText(String.format(Locale.ROOT, "每 %d 秒一轮 · 智能模式：亮屏或未充电只测延迟（不切换节点测带宽），息屏且充电时才测带宽前 %d 个%s · 每个 %s · 保存后生效",
+                    uiCfg.intervalSec, uiCfg.candidateCount, uiCfg.includeCurrent ? "（含当前）" : "", sizeStr));
+        }
     }
 
     private void saveSettings() {
@@ -654,6 +710,7 @@ public class MainActivity extends Activity {
         cfg.candidateCount = candidates;
         cfg.testSizeKb = sizeKb;
         cfg.testUrl = url;
+        cfg.testMode = modeValueOf(btnMode.getText().toString());
         Prefs.save(this, cfg);
         uiCfg = cfg;
         updateSettingsHint();
@@ -714,6 +771,10 @@ public class MainActivity extends Activity {
             speedColor = C_GREEN_DARK;
         } else if (running && s.roundActive) {
             speedText = "正在测速，请稍候…";
+        } else if (running && s.connected && s.roundLatencyOnly && s.currentLatencyMs > 0
+                && s.current != null && !s.current.isEmpty()) {
+            speedText = "延迟：" + s.currentLatencyMs + " ms（仅延迟模式，未测带宽）";
+            speedColor = C_GREEN_DARK;
         } else if (running && s.connected && s.current != null && !s.current.isEmpty()) {
             speedText = "等待下一轮测速";
         } else if (!running) {
@@ -766,7 +827,8 @@ public class MainActivity extends Activity {
         } else if (s.paused) {
             subText = "点击「继续」恢复";
         } else {
-            subText = "每 " + uiCfg.intervalSec + " 秒 · 候选 " + uiCfg.candidateCount + " 个 · 每次 " + formatSizeKb(uiCfg.testSizeKb);
+            subText = "每 " + uiCfg.intervalSec + " 秒 · " + modeLabelOf(uiCfg.testMode) + "模式 · 候选 " + uiCfg.candidateCount
+                    + " · " + formatSizeKb(uiCfg.testSizeKb);
         }
         if (!subText.equals(tvSub.getText().toString())) tvSub.setText(subText);
 
@@ -818,7 +880,9 @@ public class MainActivity extends Activity {
 
         String info;
         String sizeStr = formatSizeKb(uiCfg.testSizeKb);
-        if (s.nodeCount > 0) {
+        if (s.roundLatencyOnly) {
+            info = s.nodeCount > 0 ? ("共 " + s.nodeCount + " 个 · 仅延迟模式（不测带宽）") : "仅延迟模式（不测带宽）";
+        } else if (s.nodeCount > 0) {
             if (s.testedCount > 0) {
                 info = "共 " + s.nodeCount + " 个 · 本轮测速 " + s.testedCount + " 个 · 每个 " + sizeStr;
             } else {
@@ -899,7 +963,12 @@ public class MainActivity extends Activity {
                     stBold = true;
                     break;
                 case AppState.NODE_OK:
-                    if (isCur) {
+                    if (r.speedMbps <= 0 && r.note != null && !r.note.isEmpty()
+                            && !"完成".equals(r.note)) {
+                        st = r.note;
+                        stColor = C_GREEN_DARK;
+                        stBold = true;
+                    } else if (isCur) {
                         st = "● 当前";
                         stColor = C_ACCENT_DARK;
                         stBold = true;

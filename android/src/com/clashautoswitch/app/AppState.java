@@ -20,6 +20,7 @@ public final class AppState {
     public boolean connected;
     public boolean paused;
     public boolean roundActive;
+    public boolean roundLatencyOnly;
     public String source = "";
     public String version = "";
     public String group = "";
@@ -35,6 +36,7 @@ public final class AppState {
     public int doneCount;
     public double fastestSpeed;
     public double currentSpeed;
+    public int currentLatencyMs;
     public long nextRoundAt;
     public long lastRoundStart;
     public long lastRoundEnd;
@@ -68,6 +70,7 @@ public final class AppState {
         public boolean connected;
         public boolean paused;
         public boolean roundActive;
+        public boolean roundLatencyOnly;
         public String source;
         public String version;
         public String group;
@@ -83,6 +86,7 @@ public final class AppState {
         public int doneCount;
         public double fastestSpeed;
         public double currentSpeed;
+        public int currentLatencyMs;
         public long nextRoundAt;
         public long lastRoundStart;
         public long lastRoundEnd;
@@ -96,6 +100,7 @@ public final class AppState {
             s.connected = connected;
             s.paused = paused;
             s.roundActive = roundActive;
+            s.roundLatencyOnly = roundLatencyOnly;
             s.source = source;
             s.version = version;
             s.group = group;
@@ -111,6 +116,7 @@ public final class AppState {
             s.doneCount = doneCount;
             s.fastestSpeed = fastestSpeed;
             s.currentSpeed = currentSpeed;
+            s.currentLatencyMs = currentLatencyMs;
             s.nextRoundAt = nextRoundAt;
             s.lastRoundStart = lastRoundStart;
             s.lastRoundEnd = lastRoundEnd;
