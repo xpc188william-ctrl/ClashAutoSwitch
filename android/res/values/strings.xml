@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">Clash Auto Select</string>
-    <string name="channel_name">自动测速状态</string>
-    <string name="channel_desc">显示 Clash Auto Select 的后台测速与切换状态</string>
-</resources>
